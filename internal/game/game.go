@@ -212,7 +212,22 @@ func (g *Game) NewRound(ctx context.Context, playerID int) (Round, error) {
 	}
 	g.rand().Shuffle(len(list), func(i, j int) { list[i], list[j] = list[j], list[i] })
 
-	for _, c := range list {
+	// Own-answer rounds (the player requested the item) are rare by design:
+	// D12 revision made them eligible, but the playtest showed players DO
+	// remember their own requests. They surface at a 1/denom rate with
+	// denom drawn from [10..19] each round — roughly once every 10–19
+	// rounds, never a strict interval (the owner, 2026-12-11).
+	primary, secondary := g.orderOwnCandidates(list, playerID)
+	for _, c := range primary {
+		round, err := g.buildRound(ctx, playerID, c)
+		if err == nil {
+			return round, nil
+		}
+		if !errors.Is(err, ErrTooFewOptions) {
+			return Round{}, err
+		}
+	}
+	for _, c := range secondary {
 		round, err := g.buildRound(ctx, playerID, c)
 		if err == nil {
 			return round, nil
@@ -222,6 +237,28 @@ func (g *Game) NewRound(ctx context.Context, playerID int) (Round, error) {
 		}
 	}
 	return Round{}, ErrTooFewOptions
+}
+
+// orderOwnCandidates splits candidates into the order to try them: when the
+// player has own-request items in the pool, this round draws a random
+// denominator in [10..19] and puts own items first with probability 1/denom.
+func (g *Game) orderOwnCandidates(list []candidate, playerID int) (primary, secondary []candidate) {
+	var own, others []candidate
+	for _, c := range list {
+		if c.answerUserID == playerID {
+			own = append(own, c)
+		} else {
+			others = append(others, c)
+		}
+	}
+	if len(own) == 0 {
+		return others, nil
+	}
+	denom := 10 + g.rand().Intn(10) // 10..19
+	if g.rand().Float64() < 1.0/float64(denom) {
+		return own, others
+	}
+	return others, own
 }
 
 func (g *Game) buildRound(ctx context.Context, playerID int, c candidate) (Round, error) {

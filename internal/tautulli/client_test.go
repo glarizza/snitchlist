@@ -23,6 +23,7 @@ func TestHistoryParsing(t *testing.T) {
 					"data": []map[string]any{
 						{"rating_key": 88621, "grandparent_rating_key": 0, "media_type": "movie", "date": 1797056293, "user_id": 800003202},
 						{"rating_key": 89286, "grandparent_rating_key": 84735, "media_type": "episode", "date": 1797050000, "user_id": 800035924},
+						{"rating_key": 88620, "grandparent_rating_key": "", "media_type": "movie", "date": 1797040000, "user_id": 7},
 					},
 				},
 			},
@@ -35,13 +36,13 @@ func TestHistoryParsing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if total != 250 || len(rows) != 2 {
+	if total != 250 || len(rows) != 3 {
 		t.Fatalf("total=%d rows=%d", total, len(rows))
 	}
-	if rows[0].RatingKey != 88621 || rows[0].UserID != 800003202 {
+	if int(rows[0].RatingKey) != 88621 || rows[0].UserID != 800003202 {
 		t.Errorf("row = %+v", rows[0])
 	}
-	if rows[1].GrandparentRatingKey != 84735 {
+	if int(rows[1].GrandparentRatingKey) != 84735 {
 		t.Errorf("grandparent = %d", rows[1].GrandparentRatingKey)
 	}
 }

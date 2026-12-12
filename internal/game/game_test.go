@@ -755,3 +755,36 @@ func TestWatchFilterAndRevealStats(t *testing.T) {
 		t.Error("unwatched item should have no watch_stats row")
 	}
 }
+
+func TestOwnRoundFrequency(t *testing.T) {
+	g := &Game{Rand: rand.New(rand.NewSource(42))}
+	list := []candidate{
+		{mediaID: 1, answerUserID: 7}, // player's own
+		{mediaID: 2, answerUserID: 1},
+		{mediaID: 3, answerUserID: 2},
+		{mediaID: 4, answerUserID: 3},
+	}
+	const n = 20000
+	ownFirst := 0
+	for i := 0; i < n; i++ {
+		primary, _ := g.orderOwnCandidates(list, 7)
+		if len(primary) == 1 && primary[0].mediaID == 1 {
+			ownFirst++
+		}
+	}
+	rate := float64(ownFirst) / float64(n)
+	// Expected ≈ mean of 1/denom for denom 10..19 ≈ 0.0744. Allow wide band.
+	if rate < 0.04 || rate > 0.12 {
+		t.Errorf("own-first rate = %.4f, expected ~0.074 (band 0.04–0.12)", rate)
+	}
+	t.Logf("own-first rate = %.4f", rate)
+
+	// No own items → always others first, deterministic.
+	none := []candidate{{mediaID: 2, answerUserID: 1}, {mediaID: 3, answerUserID: 2}}
+	for i := 0; i < 100; i++ {
+		primary, _ := g.orderOwnCandidates(none, 7)
+		if len(primary) != 2 {
+			t.Fatal("all-others list should be primary")
+		}
+	}
+}

@@ -30,12 +30,30 @@ func New(baseURL, apiKey string) *Client {
 }
 
 // HistoryRow is one play event (fields we rely on).
+// FlexKey is a Plex rating key that Tautulli may send as a number or as an
+// empty/numeric string ("" for movies' grandparent key).
+type FlexKey int
+
+func (k *FlexKey) UnmarshalJSON(data []byte) error {
+	s := strings.Trim(string(data), `"`)
+	if s == "" || s == "null" {
+		*k = 0
+		return nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return fmt.Errorf("FlexKey: %q", s)
+	}
+	*k = FlexKey(n)
+	return nil
+}
+
 type HistoryRow struct {
-	RatingKey            int    `json:"rating_key"`
-	GrandparentRatingKey int    `json:"grandparent_rating_key"`
-	MediaType            string `json:"media_type"` // movie | episode | tv ...
-	Date                 int64  `json:"date"`       // epoch seconds
-	UserID               int64  `json:"user_id"`    // Plex user id — aggregate only!
+	RatingKey            FlexKey `json:"rating_key"`
+	GrandparentRatingKey FlexKey `json:"grandparent_rating_key"`
+	MediaType            string  `json:"media_type"` // movie | episode | tv ...
+	Date                 int64   `json:"date"`       // epoch seconds
+	UserID               int64   `json:"user_id"`    // Plex user id — aggregate only!
 }
 
 type historyPage struct {

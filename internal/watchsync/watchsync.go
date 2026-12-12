@@ -90,9 +90,9 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		}
 		for _, r := range rows {
 			res.HistoryRows++
-			key := r.RatingKey
+			key := int(r.RatingKey)
 			if r.GrandparentRatingKey != 0 {
-				key = r.GrandparentRatingKey
+				key = int(r.GrandparentRatingKey)
 			}
 			if key == 0 {
 				continue
