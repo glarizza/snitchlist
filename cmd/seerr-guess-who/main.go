@@ -99,6 +99,12 @@ func run() error {
 	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound}
 	app.Seerr = client
 
+	if !strings.HasPrefix(cfg.AppURL, "https://") &&
+		!strings.Contains(cfg.AppURL, "localhost") && cfg.AppURL != "" {
+		log.Warn("APP_URL is not https — cookies lose Secure/__Host protection; " +
+			"set an https APP_URL before exposing this app beyond localhost")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

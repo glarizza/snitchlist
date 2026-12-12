@@ -26,6 +26,9 @@ var ErrRoundNotFound = errors.New("round not found")
 // ErrTooFewOptions means too few decoys were available to build a round.
 var ErrTooFewOptions = errors.New("not enough decoys available")
 
+// ErrInvalidGuess means the guessed user was not one of the round's options.
+var ErrInvalidGuess = errors.New("invalid guess")
+
 // ErrHintUsed means this round already had a hint applied (one per round).
 var ErrHintUsed = errors.New("hint already used")
 
@@ -511,6 +514,16 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessUserID i
 
 	attemptsNew := attempts + 1
 	correct := guessUserID == answerUserID
+
+	// Validate the guess against the round's stored options: a guess must be
+	// one of the displayed choices (defense in depth against crafted POSTs).
+	optionSet := map[int]bool{}
+	for _, id := range optionIDs {
+		optionSet[id] = true
+	}
+	if !optionSet[guessUserID] {
+		return GuessResult{}, ErrInvalidGuess
+	}
 
 	if correct {
 		base := []int{100, 60, 30}

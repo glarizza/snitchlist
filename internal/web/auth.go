@@ -100,7 +100,12 @@ func (a *App) Routes() http.Handler {
 		panic(err) // embed path is a compile-time constant
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
-	return logging(a.Log, withSession(a.DB, a.Sessions, recoverer(a.Log, mux)))
+	// Middleware order (outermost first): logging → security headers →
+	// https enforcement → session/CSRF → panic recovery → routes.
+	return logging(a.Log,
+		securityHeaders(
+			httpsRedirect(a.AppURL,
+				withSession(a.DB, a.Sessions, recoverer(a.Log, mux)))))
 }
 
 // ClientID exposes the stable Plex client identifier for the plexauth service.

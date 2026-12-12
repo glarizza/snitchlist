@@ -193,8 +193,10 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 			a.Log.Warn("duplicate guess", "user", sess.UserID, "round", roundID)
 			http.Error(w, "already guessed", http.StatusConflict)
 		case errors.Is(err, game.ErrRoundNotFound):
-			a.Log.Warn("guess for unknown round", "user", sess.UserID, "round", roundID)
 			http.Error(w, "round not found", http.StatusNotFound)
+		case errors.Is(err, game.ErrInvalidGuess):
+			a.Log.Warn("invalid guess rejected", "user", sess.UserID, "round", roundID, "guess", guessID)
+			http.Error(w, "not one of the options", http.StatusBadRequest)
 		default:
 			a.Log.Error("guess", "error", err)
 			http.Error(w, "guess failed", http.StatusInternalServerError)

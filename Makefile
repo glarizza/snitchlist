@@ -1,7 +1,7 @@
 BINARY := seerr-guess-who
 PKG := ./cmd/$(BINARY)
 
-.PHONY: test lint build docker-test docker-build run clean
+.PHONY: test lint vuln build docker-test docker-build run clean
 
 test: ## go vet + race tests (no external services needed)
 	go vet ./...
@@ -13,6 +13,9 @@ lint: ## staticcheck if available, else skip
 	else \
 		echo "staticcheck not installed; skipping (go vet already ran in make test)"; \
 	fi
+
+vuln: ## govulncheck (fetches the tool on first run; needs network)
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 build: ## local binary into bin/
 	go build -trimpath -o bin/$(BINARY) $(PKG)
