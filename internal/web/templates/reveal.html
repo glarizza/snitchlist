@@ -26,5 +26,9 @@
   <p class="meta">
     +{{.Points}} pts · streak {{.Streak}} · total {{.TotalPoints}}
   </p>
+  <p><button class="hint" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
+     hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
+     <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
+  <div id="about"></div>
   <button class="next" hx-post="/round" hx-target="#game" hx-swap="outerHTML">Next →</button>
 </div>

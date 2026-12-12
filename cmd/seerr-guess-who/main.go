@@ -97,6 +97,7 @@ func run() error {
 	}
 	plexSvc.ClientIdentifier = app.ClientID()
 	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound}
+	app.Seerr = client
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

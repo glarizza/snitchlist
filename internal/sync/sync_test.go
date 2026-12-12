@@ -43,7 +43,10 @@ func (f *fakeSeerr) handler() http.Handler {
 		if f.movieF != nil {
 			json.NewEncoder(w).Encode(f.movieF(id))
 		} else {
-			json.NewEncoder(w).Encode(map[string]any{"title": "Movie " + strconv.Itoa(id)})
+			json.NewEncoder(w).Encode(map[string]any{
+				"title":    "Movie " + strconv.Itoa(id),
+				"overview": "Synopsis of movie " + strconv.Itoa(id),
+			})
 		}
 	})
 	mux.HandleFunc("/api/v1/tv/", func(w http.ResponseWriter, r *http.Request) {
@@ -152,12 +155,15 @@ func TestFullSync(t *testing.T) {
 	if got := count(t, db, `SELECT count(*) FROM media WHERE meta_synced_at IS NOT NULL`); got != 2 {
 		t.Errorf("media with metadata = %d", got)
 	}
-	var title, genres string
-	if err := db.QueryRow(`SELECT title, genres FROM media WHERE tmdb_id=550`).Scan(&title, &genres); err != nil {
+	var title, genres, overview string
+	if err := db.QueryRow(`SELECT title, genres, COALESCE(overview,'') FROM media WHERE tmdb_id=550`).Scan(&title, &genres, &overview); err != nil {
 		t.Fatal(err)
 	}
 	if title != "Movie 550" || genres != "[]" {
 		t.Errorf("media 550 = %q %q", title, genres)
+	}
+	if overview != "Synopsis of movie 550" {
+		t.Errorf("overview = %q", overview)
 	}
 	// settings recorded
 	okAt, _ := store.GetSetting(db, settingLastOK)
@@ -342,5 +348,34 @@ func TestMetaThrottleDefaults(t *testing.T) {
 	}
 	if d := (&Syncer{MetaThrottle: 50 * time.Millisecond}).metaThrottle(); d != 50*time.Millisecond {
 		t.Errorf("explicit MetaThrottle = %v, want 50ms", d)
+	}
+}
+
+func TestOverviewMissingTriggersRefetch(t *testing.T) {
+	fs := &fakeSeerr{
+		users:    []map[string]any{user(1, "Alice", 101)},
+		requests: []map[string]any{request(10, 1, 550, "movie", 2, time.Now().UTC())},
+	}
+	s, db := newTestSyncer(t, fs)
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first := fs.movieHit.Load()
+	// Simulate a pre-0005 row: fresh metadata but no overview.
+	if _, err := db.Exec(`UPDATE media SET overview = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fs.movieHit.Load() != first+1 {
+		t.Errorf("missing overview did not trigger refetch (hits=%d)", fs.movieHit.Load())
+	}
+	var overview string
+	if err := db.QueryRow(`SELECT COALESCE(overview,'') FROM media WHERE tmdb_id=550`).Scan(&overview); err != nil {
+		t.Fatal(err)
+	}
+	if overview == "" {
+		t.Error("overview not repopulated")
 	}
 }

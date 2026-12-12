@@ -117,6 +117,7 @@ type MovieDetail struct {
 	Title       string  `json:"title"`
 	ReleaseDate string  `json:"releaseDate"`
 	PosterPath  string  `json:"posterPath"`
+	Overview    string  `json:"overview"`
 	Genres      []Genre `json:"genres"`
 }
 
@@ -125,6 +126,7 @@ type TVDetail struct {
 	Name         string  `json:"name"`
 	FirstAirDate string  `json:"firstAirDate"`
 	PosterPath   string  `json:"posterPath"`
+	Overview     string  `json:"overview"`
 	Genres       []Genre `json:"genres"`
 }
 

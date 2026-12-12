@@ -17,6 +17,7 @@ import (
 
 	"github.com/glarizza/seerr-guess-who/internal/game"
 	"github.com/glarizza/seerr-guess-who/internal/plexauth"
+	"github.com/glarizza/seerr-guess-who/internal/seerr"
 )
 
 // gameWorld seeds a logged-in player and a small eligible pool.
@@ -341,3 +342,80 @@ func TestFragmentsKeepGameAnchor(t *testing.T) {
 }
 
 var _ = plexauth.ProductName
+
+func TestAboutStoredOverview(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	round, err := app.Game.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE media SET overview = 'A test synopsis.' WHERE id = ?`, round.MediaID); err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodPost, fmt.Sprintf("/round/%d/about", round.ID), token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("about = %d", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "A test synopsis.") {
+		t.Errorf("stored overview missing: %s", body)
+	}
+	if !strings.Contains(body, "themoviedb.org") {
+		t.Error("TMDB link missing")
+	}
+	// No requester info may leak (D13-adjacent: about is about the title).
+	if strings.Contains(body, "answer") {
+		t.Errorf("about leaks answer marker: %s", body)
+	}
+}
+
+func TestAboutLiveFetchFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"title":"Dune","overview":"Spice. It expands consciousness."}`))
+	}))
+	defer srv.Close()
+	app, db, playerID, token := gameWorld(t)
+	app.Seerr = seerr.New(srv.URL, "k")
+	round, err := app.Game.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE media SET overview = NULL WHERE id = ?`, round.MediaID); err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodPost, fmt.Sprintf("/round/%d/about", round.ID), token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("about = %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "expands consciousness") {
+		t.Errorf("live overview missing: %s", w.Body.String())
+	}
+	// Stored for next time.
+	var overview string
+	if err := db.QueryRow(`SELECT overview FROM media WHERE id = ?`, round.MediaID).Scan(&overview); err != nil {
+		t.Fatal(err)
+	}
+	if overview == "" {
+		t.Error("live-fetched overview not stored")
+	}
+}
+
+func TestAboutNoDataFallback(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	round, err := app.Game.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE media SET overview = NULL WHERE id = ?`, round.MediaID); err != nil {
+		t.Fatal(err)
+	}
+	// No Seerr client → no live fetch; expect the graceful note + TMDB link.
+	w := do(app, http.MethodPost, fmt.Sprintf("/round/%d/about", round.ID), token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("about = %d", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "No synopsis") || !strings.Contains(body, "themoviedb.org") {
+		t.Errorf("fallback = %s", body)
+	}
+}

@@ -14,6 +14,10 @@
     {{template "option-list" .}}
     {{template "hint-buttons" .}}
   </div>
+  <p><button class="hint" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
+     hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
+     <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
+  <div id="about"></div>
 </div>
 
 {{define "option-list"}}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/glarizza/seerr-guess-who/internal/game"
 	"github.com/glarizza/seerr-guess-who/internal/plexauth"
+	"github.com/glarizza/seerr-guess-who/internal/seerr"
 	"github.com/glarizza/seerr-guess-who/internal/store"
 )
 
@@ -32,9 +33,12 @@ type App struct {
 	Sessions *Sessions
 	Plex     plexauth.Service
 	Game     *game.Game
-	AppURL   string
-	Log      *slog.Logger
-	Tmpl     *template.Template
+	// Seerr is used for on-demand metadata fetches (e.g. About synopsis).
+	// Optional; nil disables live fetch fallback.
+	Seerr  *seerr.Client
+	AppURL string
+	Log    *slog.Logger
+	Tmpl   *template.Template
 
 	clientID     string
 	pinCreatedAt sync.Map // pinID → time.Time
@@ -89,6 +93,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /round", a.requireSession(a.handleRound))
 	mux.HandleFunc("POST /round/{id}/hint", a.requireSession(a.handleHint))
 	mux.HandleFunc("POST /round/{id}/hint/same", a.requireSession(a.handleSameHint))
+	mux.HandleFunc("POST /round/{id}/about", a.requireSession(a.handleAbout))
 	mux.HandleFunc("POST /round/{id}/guess", a.requireSession(a.handleGuess))
 	staticSub, err := fs.Sub(staticFS, "static")
 	if err != nil {

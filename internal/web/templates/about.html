@@ -1,0 +1,8 @@
+<div class="about">
+  {{if .Overview}}
+    <p>{{.Overview}}</p>
+  {{else}}
+    <p class="muted">No synopsis stored for this title.</p>
+  {{end}}
+  <p><a class="tmdb" href="{{.TMDBURL}}" target="_blank" rel="noopener">Open on TMDB ↗</a></p>
+</div>

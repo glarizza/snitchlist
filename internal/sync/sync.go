@@ -288,7 +288,8 @@ func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
 	cutoff := now.Add(-s.metaMaxAge()).Format(time.RFC3339)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id, tmdb_id, media_type FROM media
-		WHERE meta_synced_at IS NULL OR meta_synced_at = '' OR meta_synced_at < ?`, cutoff)
+		WHERE meta_synced_at IS NULL OR meta_synced_at = '' OR meta_synced_at < ?
+		   OR overview IS NULL OR overview = ''`, cutoff)
 	if err != nil {
 		s.logger().Error("query stale metadata", "error", err)
 		return 0
@@ -324,15 +325,15 @@ func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
 			case <-time.After(s.metaThrottle()):
 			}
 		}
-		title, year, poster, genres, err := s.fetchMeta(ctx, r.tmdbID, r.mediaType)
+		title, year, poster, overview, genres, err := s.fetchMeta(ctx, r.tmdbID, r.mediaType)
 		if err != nil {
 			s.logger().Warn("metadata fetch failed; will retry next sync",
 				"tmdbId", r.tmdbID, "type", r.mediaType, "error", err)
 			continue
 		}
 		_, err = s.DB.ExecContext(ctx, `
-			UPDATE media SET title = ?, year = ?, poster_path = ?, genres = ?, meta_synced_at = ?
-			WHERE id = ?`, title, year, nullIfEmpty(poster), mustJSON(genres), ts, r.id)
+			UPDATE media SET title = ?, year = ?, poster_path = ?, overview = ?, genres = ?, meta_synced_at = ?
+			WHERE id = ?`, title, year, nullIfEmpty(poster), nullIfEmpty(overview), mustJSON(genres), ts, r.id)
 		if err != nil {
 			s.logger().Error("update metadata", "error", err, "mediaId", r.id)
 			continue
@@ -345,19 +346,19 @@ func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
 	return updated
 }
 
-func (s *Syncer) fetchMeta(ctx context.Context, tmdbID int, mediaType string) (title string, year int, poster string, genres []string, err error) {
+func (s *Syncer) fetchMeta(ctx context.Context, tmdbID int, mediaType string) (title string, year int, poster string, overview string, genres []string, err error) {
 	if mediaType == "movie" {
 		m, err := s.Client.Movie(ctx, tmdbID)
 		if err != nil {
-			return "", 0, "", nil, err
+			return "", 0, "", "", nil, err
 		}
-		return m.Title, yearOf(m.ReleaseDate), m.PosterPath, genreNames(m.Genres), nil
+		return m.Title, yearOf(m.ReleaseDate), m.PosterPath, m.Overview, genreNames(m.Genres), nil
 	}
 	v, err := s.Client.TV(ctx, tmdbID)
 	if err != nil {
-		return "", 0, "", nil, err
+		return "", 0, "", "", nil, err
 	}
-	return v.Name, yearOf(v.FirstAirDate), v.PosterPath, genreNames(v.Genres), nil
+	return v.Name, yearOf(v.FirstAirDate), v.PosterPath, v.Overview, genreNames(v.Genres), nil
 }
 
 func yearOf(date string) int {

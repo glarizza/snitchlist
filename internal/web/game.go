@@ -1,6 +1,8 @@
 package web
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -273,3 +275,79 @@ func (l *rateLimiter) allow(userID int) bool {
 }
 
 var _ = fmt.Sprintf
+
+// aboutView drives the about fragment.
+type aboutView struct {
+	Title     string
+	Year      int
+	MediaType string
+	Overview  string
+	TMDBURL   string
+}
+
+// handleAbout shows what the round's title is about (playtest feedback:
+// "some of these movies I've never heard of"). Uses the synopsis stored at
+// sync time; fetches it live from Seerr if missing; always offers a TMDB
+// link as the last-resort fallback. Contains no requester information.
+func (a *App) handleAbout(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	roundID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad round id", http.StatusBadRequest)
+		return
+	}
+	if !a.guessLimiter.allow(sess.UserID) {
+		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
+		return
+	}
+	var mediaID int
+	err = a.DB.QueryRowContext(r.Context(),
+		`SELECT media_id FROM rounds WHERE id = ? AND player_id = ?`, roundID, sess.UserID).Scan(&mediaID)
+	if err != nil {
+		http.Error(w, "round not found", http.StatusNotFound)
+		return
+	}
+	var (
+		title     string
+		mediaType string
+		tmdbID    int
+		year      sql.NullInt64
+		overview  sql.NullString
+	)
+	err = a.DB.QueryRowContext(r.Context(),
+		`SELECT title, media_type, tmdb_id, year, overview FROM media WHERE id = ?`, mediaID).
+		Scan(&title, &mediaType, &tmdbID, &year, &overview)
+	if err != nil {
+		http.Error(w, "media not found", http.StatusNotFound)
+		return
+	}
+	view := aboutView{
+		Title: title, MediaType: mediaType, Year: int(year.Int64),
+		TMDBURL: fmt.Sprintf("https://www.themoviedb.org/%s/%d", mediaType, tmdbID),
+	}
+	if overview.Valid && overview.String != "" {
+		view.Overview = overview.String
+	} else if a.Seerr != nil {
+		// Live fallback: fetch the synopsis now and store it.
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		if syn, err := a.fetchOverview(ctx, tmdbID, mediaType); err == nil && syn != "" {
+			view.Overview = syn
+			_, _ = a.DB.ExecContext(r.Context(),
+				`UPDATE media SET overview = ? WHERE id = ?`, syn, mediaID)
+			a.Log.Debug("about: fetched overview live", "media", mediaID)
+		} else if err != nil {
+			a.Log.Warn("about: live overview fetch failed", "media", mediaID, "error", err)
+		}
+	}
+	a.renderFragment(w, "about.html", view)
+}
+
+func (a *App) fetchOverview(ctx context.Context, tmdbID int, mediaType string) (string, error) {
+	if mediaType == "tv" {
+		v, err := a.Seerr.TV(ctx, tmdbID)
+		return v.Overview, err
+	}
+	m, err := a.Seerr.Movie(ctx, tmdbID)
+	return m.Overview, err
+}
