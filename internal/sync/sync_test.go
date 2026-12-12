@@ -101,7 +101,7 @@ func newTestSyncer(t *testing.T, fs *fakeSeerr) (*Syncer, *sql.DB) {
 		DB: db, Client: seerr.New(srv.URL, "k"),
 		Log: slog.New(slog.NewTextHandler(devNull{}, nil)),
 		// no throttle in tests
-		MetaThrottle: 0,
+		MetaThrottle: -1,
 	}, db
 }
 
@@ -320,7 +320,7 @@ func TestMetadataFailureNotFatal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := &Syncer{DB: db, Client: seerr.New(srv.URL, "k"), Log: slog.New(slog.NewTextHandler(devNull{}, nil)), MetaThrottle: 0}
+	s := &Syncer{DB: db, Client: seerr.New(srv.URL, "k"), Log: slog.New(slog.NewTextHandler(devNull{}, nil)), MetaThrottle: -1}
 	res, err := s.RunOnce(context.Background())
 	if err != nil {
 		t.Fatalf("metadata failure should not fail sync: %v", err)
@@ -330,5 +330,17 @@ func TestMetadataFailureNotFatal(t *testing.T) {
 	}
 	if got := count(t, db, `SELECT count(*) FROM media WHERE meta_synced_at IS NULL`); got != 1 {
 		t.Error("metadata should remain unfetched after failure")
+	}
+}
+
+func TestMetaThrottleDefaults(t *testing.T) {
+	if d := (&Syncer{}).metaThrottle(); d != 200*time.Millisecond {
+		t.Errorf("zero MetaThrottle = %v, want 200ms default", d)
+	}
+	if d := (&Syncer{MetaThrottle: -1}).metaThrottle(); d != 0 {
+		t.Errorf("negative MetaThrottle = %v, want 0 (disabled)", d)
+	}
+	if d := (&Syncer{MetaThrottle: 50 * time.Millisecond}).metaThrottle(); d != 50*time.Millisecond {
+		t.Errorf("explicit MetaThrottle = %v, want 50ms", d)
 	}
 }

@@ -30,7 +30,8 @@ type Syncer struct {
 	HasStartDate bool
 	// MetaMaxAge: refetch metadata older than this (default 30 days).
 	MetaMaxAge time.Duration
-	// MetaThrottle is the minimum delay between metadata API calls (default 200ms ≈ 5/s).
+	// MetaThrottle is the minimum delay between metadata API calls.
+	// 0 (default) = 200ms (~5/s per design doc §5.1); negative = disabled (tests).
 	MetaThrottle time.Duration
 }
 
@@ -58,10 +59,13 @@ func (s *Syncer) metaMaxAge() time.Duration {
 }
 
 func (s *Syncer) metaThrottle() time.Duration {
-	if s.MetaThrottle >= 0 {
-		return s.MetaThrottle
+	if s.MetaThrottle < 0 {
+		return 0
 	}
-	return 200 * time.Millisecond
+	if s.MetaThrottle == 0 {
+		return 200 * time.Millisecond
+	}
+	return s.MetaThrottle
 }
 
 // RunOnce performs one full sync pass. Data changes are applied in a single
