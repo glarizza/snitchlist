@@ -1,4 +1,4 @@
-<div class="card">
+<div id="game" class="card">
   {{if .PosterPath}}
     <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
   {{else}}
@@ -12,16 +12,16 @@
   <p class="meta">Who requested this?</p>
   <div id="options" class="options">
     {{template "option-list" .}}
+    {{if gt (len .Options) 2}}
+      <button class="hint" hx-post="/round/{{.ID}}/hint" hx-target="#options" hx-swap="innerHTML">
+        ✂️ 50/50 hint (worth 40 pts)</button>
+    {{end}}
   </div>
-  {{if gt (len .Options) 2}}
-    <p><button class="hint" hx-post="/round/{{.ID}}/hint" hx-target="#options" hx-swap="innerHTML">
-      ✂️ 50/50 hint (worth 40 pts)</button></p>
-  {{end}}
 </div>
 
 {{define "option-list"}}
   {{range .Options}}
-    <button class="opt" hx-post="/round/{{$.ID}}/guess"
+    <button class="opt" hx-post="/round/{{$.ID}}/guess" hx-target="#game" hx-swap="outerHTML"
             hx-vals='{"user_id": {{.UserID}}}'>{{.DisplayName}}</button>
   {{end}}
 {{end}}

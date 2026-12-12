@@ -246,4 +246,32 @@ func TestStaticHtmxServed(t *testing.T) {
 	}
 }
 
+// Regression: every fragment that replaces #game must carry id="game", or
+// the next hx-target="#game" lookup fails silently in the browser.
+func TestFragmentsKeepGameAnchor(t *testing.T) {
+	app, _, playerID, token := gameWorld(t)
+
+	w := do(app, http.MethodPost, "/round", token, nil)
+	if !strings.Contains(w.Body.String(), `id="game"`) {
+		t.Error("round fragment missing id=\"game\"")
+	}
+	// Guess buttons must swap into #game, not into themselves.
+	if !strings.Contains(w.Body.String(), `hx-target="#game"`) {
+		t.Error("round options missing hx-target=#game")
+	}
+
+	round, err := app.Game.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(round.ID)+"/guess", token,
+		url.Values{"user_id": {strconv.Itoa(round.AnswerUserID)}})
+	if !strings.Contains(w.Body.String(), `id="game"`) {
+		t.Error("reveal fragment missing id=\"game\"")
+	}
+	if !strings.Contains(w.Body.String(), `hx-post="/round"`) {
+		t.Error("reveal missing Next button")
+	}
+}
+
 var _ = plexauth.ProductName

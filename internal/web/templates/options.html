@@ -1,4 +1,4 @@
 {{range .Options}}
-  <button class="opt" hx-post="/round/{{$.RoundID}}/guess"
+  <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"
           hx-vals='{"user_id": {{.UserID}}}'>{{.DisplayName}}</button>
 {{end}}

@@ -94,7 +94,7 @@ func (a *App) Routes() http.Handler {
 		panic(err) // embed path is a compile-time constant
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
-	return withSession(a.DB, a.Sessions, recoverer(a.Log, mux))
+	return logging(a.Log, withSession(a.DB, a.Sessions, recoverer(a.Log, mux)))
 }
 
 // ClientID exposes the stable Plex client identifier for the plexauth service.
