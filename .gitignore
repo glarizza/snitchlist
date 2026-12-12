@@ -1,0 +1,9 @@
+# secrets — never commit
+.env
+
+# local SQLite data (D3: never NFS; local only)
+data/
+
+# build artifacts
+bin/
+dist/
