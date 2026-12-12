@@ -67,14 +67,19 @@ type Reveal struct {
 	Streak        int
 	TotalPoints   int
 	OthersCorrect int
-	// Watch data (aggregate-only; design doc §18.2). WatchTracked is true
-	// when watch_stats has a row for this item.
+	// Watch data (aggregate-only; design doc §18.2/§18.4). WatchTracked is
+	// true when watch_stats has a row for this item.
 	WatchTracked bool
 	WatchedBy    int
-	Title        string
-	Year         int
-	MediaType    string
-	PosterPath   string
+	// RequesterWatchedKnown is false when the item has no known earliest
+	// requester to attribute watching to (rare).
+	RequesterWatchedKnown bool
+	RequesterWatched      bool
+	WatchersBeyond        int
+	Title                 string
+	Year                  int
+	MediaType             string
+	PosterPath            string
 }
 
 // GuessResult is what one guess submission produces. A non-final result is
@@ -714,14 +719,24 @@ func (g *Game) fillRevealMedia(ctx context.Context, reveal *Reveal, mediaID int)
 	reveal.Title, reveal.MediaType, reveal.PosterPath = title, mediaType, poster
 	reveal.Year = int(year.Int64)
 	var views, distinct int
+	var requesterWat sql.NullInt64
+	var beyond sql.NullInt64
 	if err := g.DB.QueryRowContext(ctx,
-		`SELECT views, distinct_viewers FROM watch_stats WHERE media_id = ?`, mediaID).
-		Scan(&views, &distinct); err == nil {
+		`SELECT views, distinct_viewers, requester_watched, watchers_beyond_requester
+		 FROM watch_stats WHERE media_id = ?`, mediaID).
+		Scan(&views, &distinct, &requesterWat, &beyond); err == nil {
 		reveal.WatchTracked = true
 		if distinct > 0 {
 			reveal.WatchedBy = distinct
 		} else {
 			reveal.WatchedBy = views
+		}
+		if requesterWat.Valid {
+			reveal.RequesterWatchedKnown = true
+			reveal.RequesterWatched = requesterWat.Int64 == 1
+		}
+		if beyond.Valid {
+			reveal.WatchersBeyond = int(beyond.Int64)
 		}
 	}
 }

@@ -29,7 +29,21 @@
   {{end}}
   {{if .WatchTracked}}
     {{if gt .WatchedBy 0}}
-      <p class="meta">📺 Watched by {{.WatchedBy}} {{if eq .WatchedBy 1}}person{{else}}people{{end}}.</p>
+      {{if and .RequesterWatchedKnown .RequesterWatched}}
+        {{if gt .WatchersBeyond 0}}
+          <p class="meta">📺 Watched by {{.WatchedBy}} people — {{.Answer.DisplayName}} was one of them.</p>
+        {{else}}
+          <p class="meta">📺 …and {{.Answer.DisplayName}} watched it too.</p>
+        {{end}}
+      {{else if .RequesterWatchedKnown}}
+        {{if gt .WatchersBeyond 0}}
+          <p class="meta">📺 Watched by {{.WatchedBy}} people. {{.Answer.DisplayName}} was not among them.</p>
+        {{else}}
+          <p class="meta">📺 …and {{.Answer.DisplayName}} never watched it. 👀</p>
+        {{end}}
+      {{else}}
+        <p class="meta">📺 Watched by {{.WatchedBy}} people.</p>
+      {{end}}
     {{else}}
       <p class="meta">📺 Never watched — a true hidden gem.</p>
     {{end}}

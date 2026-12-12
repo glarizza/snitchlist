@@ -788,3 +788,70 @@ func TestOwnRoundFrequency(t *testing.T) {
 		}
 	}
 }
+
+func TestRevealRequesterWatchLines(t *testing.T) {
+	cases := []struct {
+		name       string
+		views      int
+		distinct   int
+		wat        int // -1 = NULL
+		beyond     int
+		wantKnown  bool
+		wantWatch  bool
+		wantBeyond int
+	}{
+		{"requester watched + others", 3, 3, 1, 2, true, true, 2},
+		{"requester didn't watch", 2, 2, 0, 2, true, false, 2},
+		{"only requester watched", 1, 1, 1, 0, true, true, 0},
+		{"unknown requester attribution", 1, 1, -1, 0, false, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testDB(t)
+			seedUser(t, db, 1, "Alice", 5)
+			seedUser(t, db, 99, "Player", 0)
+			for i, name := range []string{"Bob", "Carol", "Dave"} {
+				seedUser(t, db, 10+i, name, 5)
+				mi := seedMedia(t, db, 4100+i, "movie", name+"Pick")
+				seedRequest(t, db, 41000+i, 10+i, mi, 2, time.Now().UTC())
+			}
+			m := seedMedia(t, db, 4001, "movie", "Tracked")
+			seedRequest(t, db, 40011, 1, m, 2, time.Now().UTC())
+			var wat any
+			if tc.wat >= 0 {
+				wat = tc.wat
+			}
+			if _, err := db.Exec(`INSERT INTO watch_stats
+				(media_id, views, distinct_viewers, requester_watched, watchers_beyond_requester, synced_at)
+				VALUES (?, ?, ?, ?, ?, '2026-12-11T00:00:00Z')`,
+				m, tc.views, tc.distinct, wat, tc.beyond); err != nil {
+				t.Fatal(err)
+			}
+			g := &Game{DB: db, Rand: rand.New(rand.NewSource(1))}
+			var r Round
+			for i := 0; i < 50; i++ {
+				var err error
+				r, err = g.NewRound(context.Background(), 99)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.MediaID == m {
+					break
+				}
+			}
+			if r.MediaID != m {
+				t.Fatal("could not draw the tracked item")
+			}
+			res, err := g.SubmitGuess(context.Background(), r.ID, 99, r.AnswerUserID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rev := res.Reveal
+			if rev.WatchTracked != true || rev.RequesterWatchedKnown != tc.wantKnown ||
+				rev.RequesterWatched != tc.wantWatch || rev.WatchersBeyond != tc.wantBeyond {
+				t.Errorf("reveal = tracked %v known %v watched %v beyond %d",
+					rev.WatchTracked, rev.RequesterWatchedKnown, rev.RequesterWatched, rev.WatchersBeyond)
+			}
+		})
+	}
+}

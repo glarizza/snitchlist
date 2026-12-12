@@ -260,3 +260,102 @@ func TestConfigured(t *testing.T) {
 		t.Error("half-configured should not count")
 	}
 }
+
+func TestWatchSyncInsights(t *testing.T) {
+	db := testDB(t)
+	// Users with Plex ids so watch events can be attributed.
+	for _, u := range []struct {
+		id   int
+		name string
+		plex int64
+	}{{1, "Alice", 11}, {2, "Bob", 22}, {3, "Carol", 33}} {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, plex_id, synced_at)
+			VALUES (?, ?, ?, '2026-12-11T00:00:00Z')`, u.id, u.name, u.plex); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m1 := seedMedia(t, db, 550, "movie", "Fight Club")   // requested by Alice
+	m2 := seedMedia(t, db, 551, "movie", "Se7en")        // requested by Bob
+	m3 := seedMedia(t, db, 552, "movie", "Obscure Pick") // requested by Carol
+	for _, r := range []struct{ id, user, media int }{
+		{1, 1, m1}, {2, 2, m2}, {3, 3, m3},
+	} {
+		if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
+			VALUES (?, ?, ?, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`, r.id, r.media, r.user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fakeTautulli{
+		history: []map[string]any{
+			// m1: Alice (requester) + Bob + Carol watched.
+			row(100, 0, "movie", 1797000000, 11),
+			row(100, 0, "movie", 1797000100, 22),
+			row(100, 0, "movie", 1797000200, 33),
+			// m2: Carol + Alice watched (Alice = phantom: not her request).
+			row(200, 0, "movie", 1797000300, 33),
+			row(200, 0, "movie", 1797000400, 11),
+			// m3: only an unknown Plex user watched.
+			row(300, 0, "movie", 1797000500, 44),
+		},
+		metaByKeys: map[int][]string{
+			100: {"tmdb://550"}, 200: {"tmdb://551"}, 300: {"tmdb://552"},
+		},
+	}
+	s := newSyncer(t, db, f)
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	type ws struct {
+		views, distinct, wat, beyond int
+		watNull                      bool
+	}
+	check := func(mediaID int, want ws) {
+		t.Helper()
+		var w ws
+		var wat sql.NullInt64
+		if err := db.QueryRow(`SELECT views, distinct_viewers, requester_watched,
+			watchers_beyond_requester FROM watch_stats WHERE media_id = ?`, mediaID).
+			Scan(&w.views, &w.distinct, &wat, &w.beyond); err != nil {
+			t.Fatalf("media %d: %v", mediaID, err)
+		}
+		w.watNull = !wat.Valid
+		if !wat.Valid {
+			w.wat = -1
+		} else {
+			w.wat = int(wat.Int64)
+		}
+		if w != want {
+			t.Errorf("media %d watch_stats = %+v, want %+v", mediaID, w, want)
+		}
+	}
+	check(m1, ws{views: 3, distinct: 3, wat: 1, beyond: 2})
+	check(m2, ws{views: 2, distinct: 2, wat: 0, beyond: 2})
+	check(m3, ws{views: 1, distinct: 1, wat: 0, beyond: 1})
+
+	type us struct {
+		req, tracked, watched, crowd, sole, trend, phantom int
+	}
+	checkUser := func(uid int, want us) {
+		t.Helper()
+		var got us
+		err := db.QueryRow(`SELECT requests_count, own_tracked, own_watched, crowd_sum,
+			sole, trendsetter, phantom FROM user_watch_stats WHERE user_id = ?`, uid).
+			Scan(&got.req, &got.tracked, &got.watched, &got.crowd, &got.sole, &got.trend, &got.phantom)
+		if err != nil {
+			t.Fatalf("user %d: %v", uid, err)
+		}
+		if got != want {
+			t.Errorf("user %d stats = %+v, want %+v", uid, got, want)
+		}
+	}
+	// Alice: requested m1 (watched it, 3 viewers, ≥2 beyond → trendsetter);
+	// phantom-watched m2.
+	checkUser(1, us{req: 1, tracked: 1, watched: 1, crowd: 3, sole: 0, trend: 1, phantom: 1})
+	// Bob: requested m2, never watched it; 2 beyond → trendsetter.
+	// Bob also phantom-watched m1 (Alice's request).
+	checkUser(2, us{req: 1, tracked: 1, watched: 0, crowd: 2, sole: 0, trend: 1, phantom: 1})
+	// Carol: requested m3 (only an unknown user watched → 1 beyond);
+	// phantom-watched m1 AND m2.
+	checkUser(3, us{req: 1, tracked: 1, watched: 0, crowd: 1, sole: 0, trend: 0, phantom: 2})
+}

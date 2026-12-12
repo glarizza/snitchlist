@@ -40,6 +40,67 @@ type Result struct {
 	HistoryRows  int
 	KeysMapped   int
 	MediaUpdated int
+	UsersUpdated int
+}
+
+func nullIfNegOne(n int) any {
+	if n < 0 {
+		return nil
+	}
+	return n
+}
+
+// loadPlexToUser maps Plex user ids to Seerr user ids (active users only).
+func loadPlexToUser(ctx context.Context, tx *sql.Tx) (map[int64]int, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, plex_id FROM users WHERE plex_id IS NOT NULL AND deleted = 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int{}
+	for rows.Next() {
+		var uid int
+		var pid int64
+		if err := rows.Scan(&uid, &pid); err != nil {
+			return nil, err
+		}
+		out[pid] = uid
+	}
+	return out, rows.Err()
+}
+
+// loadRequestMaps returns: earliest requester per media (requests are
+// ordered by created_at, id), all requesters per media, and request counts
+// per user.
+func loadRequestMaps(ctx context.Context, tx *sql.Tx) (
+	earliest map[int]int,
+	allRequesters map[int]map[int]bool,
+	reqCounts map[int]int, err error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT media_id, requested_by FROM requests WHERE deleted = 0 ORDER BY media_id, created_at, id`)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer rows.Close()
+	earliest = map[int]int{}
+	allRequesters = map[int]map[int]bool{}
+	reqCounts = map[int]int{}
+	for rows.Next() {
+		var mediaID, userID int
+		if err := rows.Scan(&mediaID, &userID); err != nil {
+			return nil, nil, nil, err
+		}
+		if _, ok := earliest[mediaID]; !ok {
+			earliest[mediaID] = userID
+		}
+		if allRequesters[mediaID] == nil {
+			allRequesters[mediaID] = map[int]bool{}
+		}
+		allRequesters[mediaID][userID] = true
+		reqCounts[userID]++
+	}
+	return earliest, allRequesters, reqCounts, rows.Err()
 }
 
 func (s *Syncer) logger() *slog.Logger {
@@ -150,19 +211,69 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		}
 	}
 
-	// 3. Upsert aggregates; drop rows that no longer have any history.
+	// 3. Upsert aggregates with per-item requester facts; drop rows that no
+	// longer have any history.
 	now := time.Now().UTC()
 	ts := now.Format(time.RFC3339Nano)
+
+	plexToUser, err := loadPlexToUser(ctx, tx)
+	if err != nil {
+		s.recordError(err)
+		return res, err
+	}
+	earliest, allRequesters, reqCounts, err := loadRequestMaps(ctx, tx)
+	if err != nil {
+		s.recordError(err)
+		return res, err
+	}
+
+	type medInfo struct {
+		answer       int
+		requesterWat int // -1 unknown, 0 no, 1 yes
+		beyond       int
+		distinct     int
+	}
+	infos := make(map[int]medInfo, len(mediaAgg))
+
 	for mediaID, a := range mediaAgg {
+		answer := earliest[mediaID]
+		info := medInfo{answer: answer, requesterWat: -1}
+		watchers := map[int]bool{}
+		for pid := range a.users {
+			if uid, ok := plexToUser[pid]; ok {
+				watchers[uid] = true
+			}
+		}
+		info.distinct = len(a.users)
+		if answer != 0 {
+			if watchers[answer] {
+				info.requesterWat = 1
+			} else {
+				info.requesterWat = 0
+			}
+			// Beyond counts everyone who watched except the requester —
+			// unknown Plex users still count (they're people, just not
+			// Seerr players).
+			if info.requesterWat == 1 {
+				info.beyond = info.distinct - 1
+			} else {
+				info.beyond = info.distinct
+			}
+		}
+		infos[mediaID] = info
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO watch_stats (media_id, views, distinct_viewers, last_watched_at, synced_at)
-			VALUES (?, ?, ?, ?, ?)
+			INSERT INTO watch_stats (media_id, views, distinct_viewers, last_watched_at, synced_at,
+			                         requester_watched, watchers_beyond_requester)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(media_id) DO UPDATE SET
 				views = excluded.views,
 				distinct_viewers = excluded.distinct_viewers,
 				last_watched_at = excluded.last_watched_at,
-				synced_at = excluded.synced_at`,
-			mediaID, a.views, len(a.users), a.last.Format(time.RFC3339), ts)
+				synced_at = excluded.synced_at,
+				requester_watched = excluded.requester_watched,
+				watchers_beyond_requester = excluded.watchers_beyond_requester`,
+			mediaID, a.views, info.distinct, a.last.Format(time.RFC3339), ts,
+			nullIfNegOne(info.requesterWat), info.beyond)
 		if err != nil {
 			s.recordError(err)
 			return res, fmt.Errorf("upsert watch_stats: %w", err)
@@ -174,6 +285,77 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		s.recordError(err)
 		return res, fmt.Errorf("prune stale watch_stats: %w", err)
 	}
+
+	// 4. Per-user derived aggregates (§18.4 B). Counts only — the Plex ids
+	// and per-title watch events that produced them stay in memory.
+	type ustat struct {
+		requests, tracked, watched, crowdSum, sole, trend, phantom int
+	}
+	userStats := map[int]*ustat{}
+	getStats := func(uid int) *ustat {
+		st := userStats[uid]
+		if st == nil {
+			st = &ustat{}
+			userStats[uid] = st
+		}
+		return st
+	}
+	for uid, n := range reqCounts {
+		getStats(uid).requests = n
+	}
+	for mediaID, info := range infos {
+		if info.answer != 0 {
+			st := getStats(info.answer)
+			st.tracked++
+			st.crowdSum += info.distinct
+			if info.requesterWat == 1 {
+				st.watched++
+			}
+			if info.beyond == 0 {
+				st.sole++
+			}
+			if info.beyond >= 2 {
+				st.trend++
+			}
+		}
+		// Phantom: a Seerr user watched a title they never requested.
+		for pid := range mediaAgg[mediaID].users {
+			uid, ok := plexToUser[pid]
+			if !ok {
+				continue
+			}
+			if _, requested := allRequesters[mediaID][uid]; !requested {
+				getStats(uid).phantom++
+			}
+		}
+	}
+	for uid, st := range userStats {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO user_watch_stats
+				(user_id, requests_count, own_tracked, own_watched, crowd_sum, sole, trendsetter, phantom, synced_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(user_id) DO UPDATE SET
+				requests_count = excluded.requests_count,
+				own_tracked = excluded.own_tracked,
+				own_watched = excluded.own_watched,
+				crowd_sum = excluded.crowd_sum,
+				sole = excluded.sole,
+				trendsetter = excluded.trendsetter,
+				phantom = excluded.phantom,
+				synced_at = excluded.synced_at`,
+			uid, st.requests, st.tracked, st.watched, st.crowdSum, st.sole, st.trend, st.phantom, ts)
+		if err != nil {
+			s.recordError(err)
+			return res, fmt.Errorf("upsert user_watch_stats: %w", err)
+		}
+		res.UsersUpdated++
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM user_watch_stats WHERE synced_at <> ?`, ts); err != nil {
+		s.recordError(err)
+		return res, fmt.Errorf("prune stale user_watch_stats: %w", err)
+	}
+
 	if err := tx.Commit(); err != nil {
 		s.recordError(err)
 		return res, err
