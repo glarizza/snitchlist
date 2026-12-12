@@ -6,18 +6,23 @@ import (
 	"embed"
 	"errors"
 	"html/template"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/glarizza/seerr-guess-who/internal/game"
 	"github.com/glarizza/seerr-guess-who/internal/plexauth"
 	"github.com/glarizza/seerr-guess-who/internal/store"
 )
 
 //go:embed templates/*.html
 var templateFS embed.FS
+
+//go:embed static/*
+var staticFS embed.FS
 
 const pinTimeout = 5 * time.Minute
 
@@ -26,12 +31,16 @@ type App struct {
 	DB       *sql.DB
 	Sessions *Sessions
 	Plex     plexauth.Service
+	Game     *game.Game
 	AppURL   string
 	Log      *slog.Logger
 	Tmpl     *template.Template
 
 	clientID     string
 	pinCreatedAt sync.Map // pinID → time.Time
+
+	roundLimiter *rateLimiter
+	guessLimiter *rateLimiter
 }
 
 // NewApp parses templates and loads (or creates) the stable Plex client ID.
@@ -57,10 +66,14 @@ func NewApp(db *sql.DB, plex plexauth.Service, appURL string, log *slog.Logger) 
 		DB:       db,
 		Sessions: &Sessions{DB: db},
 		Plex:     plex,
+		Game:     &game.Game{DB: db},
 		AppURL:   appURL,
 		Log:      log,
 		Tmpl:     tmpl,
 		clientID: clientID,
+
+		roundLimiter: newRateLimiter(30, time.Minute),
+		guessLimiter: newRateLimiter(60, time.Minute),
 	}, nil
 }
 
@@ -72,6 +85,15 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /auth/plex/start", a.handlePlexStart)
 	mux.HandleFunc("GET /auth/callback", a.handlePlexCallback)
 	mux.HandleFunc("POST /auth/logout", a.handleLogout)
+	mux.HandleFunc("GET /play", a.requireSession(a.handlePlay))
+	mux.HandleFunc("POST /round", a.requireSession(a.handleRound))
+	mux.HandleFunc("POST /round/{id}/hint", a.requireSession(a.handleHint))
+	mux.HandleFunc("POST /round/{id}/guess", a.requireSession(a.handleGuess))
+	staticSub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		panic(err) // embed path is a compile-time constant
+	}
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
 	return withSession(a.DB, a.Sessions, recoverer(a.Log, mux))
 }
 

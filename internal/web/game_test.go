@@ -1,0 +1,249 @@
+package web
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/glarizza/seerr-guess-who/internal/game"
+	"github.com/glarizza/seerr-guess-who/internal/plexauth"
+)
+
+// gameWorld seeds a logged-in player and a small eligible pool.
+func gameWorld(t *testing.T) (*App, *sql.DB, int, string) {
+	t.Helper()
+	db := openWebTestDB(t)
+	// players: 1 = answer-holder Alice, 2 = the logged-in player Bob,
+	// 3 Carol, 4 Dave.
+	for _, u := range []struct {
+		id    int
+		name  string
+		count int
+	}{{1, "Alice", 50}, {2, "Bob", 5}, {3, "Carol", 10}, {4, "Dave", 5}} {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, request_count, synced_at)
+			VALUES (?, ?, ?, '2026-12-11T00:00:00Z')`, u.id, u.name, u.count); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, m := range []struct {
+		tmdb  int
+		title string
+		by    int
+	}{{101, "Dune", 1}, {102, "Severance", 3}, {103, "Bear", 4}} {
+		res, err := db.Exec(`INSERT INTO media (tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, 'movie', ?, 2021, '2026-12-11T00:00:00Z')`, m.tmdb, m.title)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mediaID, _ := res.LastInsertId()
+		if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
+			VALUES (?, ?, ?, 2, ?, '2026-12-11T00:00:00Z')`,
+			1000+i, mediaID, m.by,
+			time.Date(2026, time.January+time.Month(i), 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, err := NewApp(db, &stubPlex{}, "http://localhost:8080", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Game = &game.Game{DB: db, Rand: rand.New(rand.NewSource(9))}
+	sess, err := app.Sessions.Create(t.Context(), 2) // Bob plays
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app, db, sess.UserID, sess.Token
+}
+
+// do performs a request with the session cookie and (like htmx) the CSRF
+// header derived from the session.
+func do(app *App, method, path, token string, form url.Values) *httptest.ResponseRecorder {
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req := httptest.NewRequest(method, path, body)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if token != "" {
+		req.AddCookie(&http.Cookie{Name: "__Host-session", Value: token})
+		if sess, err := app.Sessions.Lookup(context.Background(), token); err == nil {
+			req.Header.Set("X-CSRF-Token", sess.CSRFToken)
+		}
+	}
+	w := httptest.NewRecorder()
+	app.Routes().ServeHTTP(w, req)
+	return w
+}
+
+// doNoCSRF is for CSRF-enforcement tests.
+func doNoCSRF(app *App, method, path, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
+	req.AddCookie(&http.Cookie{Name: "__Host-session", Value: token})
+	w := httptest.NewRecorder()
+	app.Routes().ServeHTTP(w, req)
+	return w
+}
+
+func TestPlayRequiresLogin(t *testing.T) {
+	app, _, _, _ := gameWorld(t)
+	w := do(app, http.MethodGet, "/play", "", nil)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/" {
+		t.Errorf("anonymous /play = %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestRoundFragmentAndAntiCheat(t *testing.T) {
+	app, db, _, token := gameWorld(t)
+	sess, _ := app.Sessions.Lookup(t.Context(), token)
+
+	w := do(app, http.MethodPost, "/round", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /round = %d: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "Who requested this?") {
+		t.Errorf("round fragment missing prompt: %s", body)
+	}
+	// Anti-cheat (design doc §13): no answer marker in the fragment.
+	for _, leak := range []string{"answer_user_id", "answer-user", "data-correct", "AnswerUserID", "correct"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("round fragment leaks %q:\n%s", leak, body)
+		}
+	}
+	// Bob's own request (Severance is Carol's; Dune is Alice's; Bob has no
+	// requests) — every displayed title must not be Bob's. Bob has none,
+	// but verify the option set includes names, not ids.
+	if !strings.Contains(body, "Alice") && !strings.Contains(body, "Carol") {
+		t.Errorf("options missing names: %s", body)
+	}
+	_ = db
+	_ = sess
+}
+
+func TestGuessFlowAndReveal(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+
+	// Create a round directly through the game engine so we know the answer.
+	g := app.Game
+	round, err := g.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong guess first.
+	var wrongID int
+	for _, o := range round.Options {
+		if o.UserID != round.AnswerUserID {
+			wrongID = o.UserID
+			break
+		}
+	}
+	w := do(app, http.MethodPost, fmt.Sprintf("/round/%d/guess", round.ID), token,
+		url.Values{"user_id": {strconv.Itoa(wrongID)}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("guess = %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "Not quite") {
+		t.Errorf("wrong-guess reveal missing: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "Next") {
+		t.Error("reveal missing Next button")
+	}
+
+	// Double guess rejected.
+	w = do(app, http.MethodPost, fmt.Sprintf("/round/%d/guess", round.ID), token,
+		url.Values{"user_id": {strconv.Itoa(wrongID)}})
+	if w.Code != http.StatusConflict {
+		t.Errorf("double guess = %d, want 409", w.Code)
+	}
+
+	// Fresh round, correct guess → 100 points, streak 1.
+	round2, err := g.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = do(app, http.MethodPost, fmt.Sprintf("/round/%d/guess", round2.ID), token,
+		url.Values{"user_id": {strconv.Itoa(round2.AnswerUserID)}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("correct guess = %d", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "Correct") || !strings.Contains(body, "+100 pts") {
+		t.Errorf("correct reveal = %s", body)
+	}
+	// The answer's name appears only now.
+	var name string
+	if err := db.QueryRow(`SELECT display_name FROM users WHERE id = ?`, round2.AnswerUserID).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, name) {
+		t.Errorf("reveal missing answer name %q: %s", name, body)
+	}
+	_ = playerID
+}
+
+func TestHintReducesOptions(t *testing.T) {
+	app, _, playerID, token := gameWorld(t)
+	round, err := app.Game.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(round.Options) <= 2 {
+		t.Skip("need >2 options to test hint")
+	}
+	w := do(app, http.MethodPost, fmt.Sprintf("/round/%d/hint", round.ID), token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("hint = %d", w.Code)
+	}
+	if n := strings.Count(w.Body.String(), "class=\"opt\""); n != 2 {
+		t.Errorf("hint options = %d, want 2:\n%s", n, w.Body.String())
+	}
+	// Hinted correct guess scores 40.
+	w = do(app, http.MethodPost, fmt.Sprintf("/round/%d/guess", round.ID), token,
+		url.Values{"user_id": {strconv.Itoa(round.AnswerUserID)}})
+	if !strings.Contains(w.Body.String(), "+40 pts") {
+		t.Errorf("hinted score = %s", w.Body.String())
+	}
+}
+
+func TestRoundCSRFEnforced(t *testing.T) {
+	app, _, _, token := gameWorld(t)
+	w := doNoCSRF(app, http.MethodPost, "/round", token)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("round without CSRF = %d, want 403", w.Code)
+	}
+}
+
+func TestLogoutFormWithCSRFField(t *testing.T) {
+	app, _, _, token := gameWorld(t)
+	sess, _ := app.Sessions.Lookup(t.Context(), token)
+	w := do(app, http.MethodPost, "/auth/logout", token, url.Values{"_csrf": {sess.CSRFToken}})
+	if w.Code != http.StatusFound {
+		t.Errorf("logout = %d", w.Code)
+	}
+	if _, err := app.Sessions.Lookup(t.Context(), token); err != game.ErrNoRounds && err == nil {
+		t.Error("session survived logout")
+	}
+}
+
+func TestStaticHtmxServed(t *testing.T) {
+	app, _, _, _ := gameWorld(t)
+	w := do(app, http.MethodGet, "/static/htmx.min.js", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), "javascript") {
+		t.Errorf("htmx asset = %d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+}
+
+var _ = plexauth.ProductName

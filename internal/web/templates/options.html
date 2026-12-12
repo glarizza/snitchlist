@@ -1,0 +1,4 @@
+{{range .Options}}
+  <button class="opt" hx-post="/round/{{$.RoundID}}/guess"
+          hx-vals='{"user_id": {{.UserID}}}'>{{.DisplayName}}</button>
+{{end}}

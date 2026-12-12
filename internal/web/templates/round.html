@@ -1,0 +1,27 @@
+<div class="card">
+  {{if .PosterPath}}
+    <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
+  {{else}}
+    <div class="titlecard">{{.Title}}</div>
+  {{end}}
+  <p class="meta">
+    <span class="badge">{{if eq .MediaType "tv"}}TV{{else}}Movie{{end}}</span>
+    {{if .Year}} · {{.Year}}{{end}}
+  </p>
+  <h2>{{.Title}}</h2>
+  <p class="meta">Who requested this?</p>
+  <div id="options" class="options">
+    {{template "option-list" .}}
+  </div>
+  {{if gt (len .Options) 2}}
+    <p><button class="hint" hx-post="/round/{{.ID}}/hint" hx-target="#options" hx-swap="innerHTML">
+      ✂️ 50/50 hint (worth 40 pts)</button></p>
+  {{end}}
+</div>
+
+{{define "option-list"}}
+  {{range .Options}}
+    <button class="opt" hx-post="/round/{{$.ID}}/guess"
+            hx-vals='{"user_id": {{.UserID}}}'>{{.DisplayName}}</button>
+  {{end}}
+{{end}}

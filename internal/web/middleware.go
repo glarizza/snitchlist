@@ -24,7 +24,13 @@ func withSession(db *sql.DB, s *Sessions, next http.Handler) http.Handler {
 			r = r.WithContext(context.WithValue(r.Context(), ctxSession, sess))
 			switch r.Method {
 			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-				if r.Header.Get("X-CSRF-Token") != sess.CSRFToken {
+				token := r.Header.Get("X-CSRF-Token")
+				if token == "" {
+					// Allow plain form posts (e.g. logout) with a _csrf field.
+					_ = r.ParseForm()
+					token = r.PostFormValue("_csrf")
+				}
+				if token != sess.CSRFToken {
 					http.Error(w, "CSRF token missing or invalid", http.StatusForbidden)
 					return
 				}
