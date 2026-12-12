@@ -1,0 +1,241 @@
+{
+  "id": 1065486,
+  "adult": false,
+  "budget": 0,
+  "genres": [
+    {
+      "id": 35,
+      "name": "Comedy"
+    }
+  ],
+  "relatedVideos": [],
+  "originalLanguage": "en",
+  "originalTitle": "Christmas with SCTV",
+  "popularity": 0.6448,
+  "productionCompanies": [],
+  "productionCountries": [
+    {
+      "iso_3166_1": "US",
+      "name": "United States"
+    }
+  ],
+  "releaseDate": "2006-01-01",
+  "releases": {
+    "results": [
+      {
+        "iso_3166_1": "US",
+        "release_dates": [
+          {
+            "certification": "NR",
+            "descriptors": [],
+            "iso_639_1": "en",
+            "note": "",
+            "release_date": "2006-01-01T00:00:00.000Z",
+            "type": 5
+          }
+        ]
+      }
+    ]
+  },
+  "revenue": 0,
+  "spokenLanguages": [
+    {
+      "english_name": "English",
+      "iso_639_1": "en",
+      "name": "English"
+    }
+  ],
+  "status": "Released",
+  "title": "Christmas with SCTV",
+  "video": true,
+  "voteAverage": 0,
+  "voteCount": 0,
+  "backdropPath": null,
+  "homepage": "",
+  "imdbId": null,
+  "overview": "Spend the holidays with the hilarious and beloved SCTV crew, starring John Candy, Rick Moranis, Martin Short, Catherine O'Hara, Eugene Levy and many others as they play Liberace, Mayor Tommy Shanks, Dusty Towne, Johnnie LaRue and a host of their famous characters!",
+  "posterPath": "/7Hf6IXOc1GVY25yLY0FOzH18IVv.jpg",
+  "runtime": 60,
+  "tagline": "",
+  "credits": {
+    "cast": [
+      {
+        "castId": 1,
+        "character": "",
+        "creditId": "63a7d294b3316b00ed4f41d6",
+        "id": 7180,
+        "name": "John Candy",
+        "order": 0,
+        "gender": 2,
+        "profilePath": "/uvLWbMDE6UfWNF5tfrsrC9NqeEA.jpg"
+      },
+      {
+        "castId": 2,
+        "character": "",
+        "creditId": "63a7d29de4b5760085be74c4",
+        "id": 11514,
+        "name": "Catherine O'Hara",
+        "order": 1,
+        "gender": 1,
+        "profilePath": "/gI2RyymLJ9ZrhEyJSD5EqSvFpCX.jpg"
+      },
+      {
+        "castId": 3,
+        "character": "",
+        "creditId": "63a7d2a8aaec7100ea08ff78",
+        "id": 8872,
+        "name": "Rick Moranis",
+        "order": 2,
+        "gender": 2,
+        "profilePath": "/e63UZRzHfQT0Nw4VO7nvDt607O.jpg"
+      },
+      {
+        "castId": 4,
+        "character": "",
+        "creditId": "63a7d2bfa5743d00df3b70ca",
+        "id": 61961,
+        "name": "Dave Thomas",
+        "order": 3,
+        "gender": 2,
+        "profilePath": "/rr7Oqu4mlUOKBevTuHHMKdvAtlu.jpg"
+      },
+      {
+        "castId": 5,
+        "character": "",
+        "creditId": "63a7d30415a4a100a7014eec",
+        "id": 59196,
+        "name": "Joe Flaherty",
+        "order": 4,
+        "gender": 2,
+        "profilePath": "/bIDIkEBUrSZb4UBhqOpJBf3xbBb.jpg"
+      }
+    ],
+    "crew": []
+  },
+  "externalIds": {
+    "facebookId": null,
+    "imdbId": null,
+    "instagramId": null,
+    "twitterId": null
+  },
+  "mediaInfo": {
+    "downloadStatus": [],
+    "downloadStatus4k": [],
+    "id": 1163,
+    "mediaType": "movie",
+    "tmdbId": 1065486,
+    "tvdbId": null,
+    "imdbId": null,
+    "status": 3,
+    "status4k": 1,
+    "createdAt": "2026-12-07T05:26:04.000Z",
+    "updatedAt": "2026-12-07T05:26:04.000Z",
+    "lastSeasonChange": "2026-12-07T05:26:04.000Z",
+    "mediaAddedAt": "2026-12-07T05:26:04.000Z",
+    "serviceId": 0,
+    "serviceId4k": null,
+    "externalServiceId": 715,
+    "externalServiceId4k": null,
+    "externalServiceSlug": "1065486",
+    "externalServiceSlug4k": null,
+    "ratingKey": null,
+    "ratingKey4k": null,
+    "jellyfinMediaId": null,
+    "jellyfinMediaId4k": null,
+    "requests": [
+      {
+        "id": 1175,
+        "status": 2,
+        "createdAt": "2026-12-07T05:26:04.000Z",
+        "updatedAt": "2026-12-07T05:26:04.000Z",
+        "type": "movie",
+        "is4k": false,
+        "serverId": 0,
+        "profileId": 11,
+        "rootFolder": "/data/media/movies",
+        "languageProfileId": null,
+        "tags": [],
+        "isAutoRequest": false,
+        "ignoreQuota": false,
+        "media": {
+          "downloadStatus": [],
+          "downloadStatus4k": [],
+          "id": 1163,
+          "mediaType": "movie",
+          "tmdbId": 1065486,
+          "tvdbId": null,
+          "imdbId": null,
+          "status": 3,
+          "status4k": 1,
+          "createdAt": "2026-12-07T05:26:04.000Z",
+          "updatedAt": "2026-12-07T05:26:04.000Z",
+          "lastSeasonChange": "2026-12-07T05:26:04.000Z",
+          "mediaAddedAt": "2026-12-07T05:26:04.000Z",
+          "serviceId": 0,
+          "serviceId4k": null,
+          "externalServiceId": 715,
+          "externalServiceId4k": null,
+          "externalServiceSlug": "1065486",
+          "externalServiceSlug4k": null,
+          "ratingKey": null,
+          "ratingKey4k": null,
+          "jellyfinMediaId": null,
+          "jellyfinMediaId4k": null,
+          "serviceUrl": "http://radarr.example.com:7878/movie/1065486"
+        },
+        "requestedBy": {
+          "permissions": 2,
+          "warnings": [],
+          "id": 1,
+          "plexUsername": "Opa Top",
+          "jellyfinUsername": null,
+          "username": null,
+          "recoveryLinkExpirationDate": null,
+          "userType": 1,
+          "jellyfinUserId": null,
+          "avatar": null,
+          "avatarETag": null,
+          "avatarVersion": null,
+          "movieQuotaLimit": null,
+          "movieQuotaDays": null,
+          "tvQuotaLimit": null,
+          "tvQuotaDays": null,
+          "createdAt": "2022-06-07T18:03:28.000Z",
+          "updatedAt": "2026-12-12T05:34:46.000Z",
+          "requestCount": 277,
+          "displayName": "Opa Top"
+        },
+        "modifiedBy": {
+          "permissions": 2,
+          "warnings": [],
+          "id": 1,
+          "plexUsername": "Opa Top",
+          "jellyfinUsername": null,
+          "username": null,
+          "recoveryLinkExpirationDate": null,
+          "userType": 1,
+          "jellyfinUserId": null,
+          "avatar": null,
+          "avatarETag": null,
+          "avatarVersion": null,
+          "movieQuotaLimit": null,
+          "movieQuotaDays": null,
+          "tvQuotaLimit": null,
+          "tvQuotaDays": null,
+          "createdAt": "2022-06-07T18:03:28.000Z",
+          "updatedAt": "2026-12-12T05:34:46.000Z",
+          "requestCount": 277,
+          "displayName": "Opa Top"
+        },
+        "seasons": [],
+        "seasonCount": 0
+      }
+    ],
+    "issues": [],
+    "seasons": [],
+    "serviceUrl": "http://radarr.example.com:7878/movie/1065486"
+  },
+  "watchProviders": [],
+  "keywords": [],
+  "onUserWatchlist": false
+}

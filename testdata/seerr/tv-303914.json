@@ -1,0 +1,474 @@
+{
+  "createdBy": [
+    {
+      "id": 947727,
+      "credit_id": "68fd01ad45bd84222e275a5e",
+      "name": "Andrew Alexander",
+      "original_name": "Andrew Alexander",
+      "gender": 2,
+      "profile_path": "/eBoSRVAjvwNKH49bm4SVFt9GRDU.jpg"
+    }
+  ],
+  "episodeRunTime": [],
+  "firstAirDate": "1981-05-15",
+  "genres": [
+    {
+      "id": 35,
+      "name": "Comedy"
+    }
+  ],
+  "relatedVideos": [],
+  "homepage": "",
+  "id": 303914,
+  "inProduction": true,
+  "languages": [
+    "en"
+  ],
+  "lastAirDate": "1984-07-17",
+  "name": "SCTV Network 90",
+  "networks": [
+    {
+      "id": 6,
+      "name": "NBC",
+      "originCountry": "US",
+      "logoPath": "/cm111bsDVlYaC1foL0itvEI4yLG.png"
+    }
+  ],
+  "numberOfEpisodes": 90,
+  "numberOfSeasons": 6,
+  "originCountry": [
+    "US"
+  ],
+  "originalLanguage": "en",
+  "originalName": "SCTV Network 90",
+  "tagline": "Comedy parody about TV.",
+  "overview": "After a successful Canadian run as Second City TV on Global and SCTV on CBC, the cast packed up and moved to America (theoretically) when NBC offered them a timeslot under the title SCTV Network 90. With them, they brought their unique, quirky characters, their personalities, and the shows they had appeared on. Dick Blasucci had begun writing for the cast in their second series, SCTV, and joined them here, serving as a recurring straight man for the characters. Tony Rosato and Robin Duke wrote scripts at the beginning of the show as they had before, until quickly leaving to write and perform for Saturday Night Live. The appeal of SCTV Network 90, however, doesn't only come from the writing, but from the sheer wit of its legendary stars.",
+  "popularity": 9.941,
+  "productionCompanies": [
+    {
+      "id": 66067,
+      "name": "Old Firehall Productions",
+      "originCountry": "",
+      "logoPath": null
+    }
+  ],
+  "productionCountries": [],
+  "contentRatings": {
+    "results": [
+      {
+        "descriptors": [],
+        "iso_3166_1": "US",
+        "rating": "TV-PG"
+      }
+    ]
+  },
+  "spokenLanguages": [
+    {
+      "englishName": "English",
+      "iso_639_1": "en",
+      "name": "English"
+    }
+  ],
+  "seasons": [
+    {
+      "airDate": "1982-01-16",
+      "episodeCount": 28,
+      "id": 481733,
+      "name": "Specials",
+      "overview": "",
+      "seasonNumber": 0,
+      "posterPath": null
+    },
+    {
+      "airDate": "1981-05-15",
+      "episodeCount": 25,
+      "id": 481701,
+      "name": "Season 1",
+      "overview": "",
+      "seasonNumber": 1,
+      "posterPath": null
+    },
+    {
+      "airDate": "1982-10-15",
+      "episodeCount": 14,
+      "id": 481702,
+      "name": "Season 2",
+      "overview": "",
+      "seasonNumber": 2,
+      "posterPath": null
+    },
+    {
+      "airDate": "1982-04-16",
+      "episodeCount": 9,
+      "id": 481703,
+      "name": "Season 3",
+      "overview": "",
+      "seasonNumber": 3,
+      "posterPath": null
+    },
+    {
+      "airDate": "1982-11-05",
+      "episodeCount": 6,
+      "id": 481704,
+      "name": "Season 4",
+      "overview": "",
+      "seasonNumber": 4,
+      "posterPath": null
+    },
+    {
+      "airDate": "1983-01-28",
+      "episodeCount": 18,
+      "id": 481705,
+      "name": "Season 5",
+      "overview": "",
+      "seasonNumber": 5,
+      "posterPath": null
+    },
+    {
+      "airDate": "1983-11-22",
+      "episodeCount": 18,
+      "id": 481706,
+      "name": "Season 6",
+      "overview": "",
+      "seasonNumber": 6,
+      "posterPath": null
+    }
+  ],
+  "status": "Returning Series",
+  "type": "Scripted",
+  "voteAverage": 7.143,
+  "voteCount": 7,
+  "backdropPath": "/b3fWNkWuLcLArzhMvsqQNlZJ04x.jpg",
+  "lastEpisodeToAir": {
+    "id": 6630613,
+    "airDate": "1984-07-17",
+    "episodeNumber": 18,
+    "name": "Pledge Week",
+    "overview": "series finale",
+    "productionCode": "",
+    "seasonNumber": 6,
+    "showId": 303914,
+    "voteAverage": 0,
+    "voteCount": 0,
+    "stillPath": "/9XIKAGiPrdm74QPV84P3AJRTzKH.jpg"
+  },
+  "posterPath": "/l6xmwKLiWNioCdkNyYqv5TDIyCX.jpg",
+  "credits": {
+    "cast": [
+      {
+        "character": "Various",
+        "creditId": "68fd0355d7160be0de2aa362",
+        "id": 61961,
+        "name": "Dave Thomas",
+        "order": 0,
+        "gender": 2,
+        "profilePath": "/rr7Oqu4mlUOKBevTuHHMKdvAtlu.jpg"
+      },
+      {
+        "character": "Various",
+        "creditId": "68fd035f120319b2d02aa267",
+        "id": 59196,
+        "name": "Joe Flaherty",
+        "order": 1,
+        "gender": 2,
+        "profilePath": "/bIDIkEBUrSZb4UBhqOpJBf3xbBb.jpg"
+      },
+      {
+        "character": "Various",
+        "creditId": "68fd036e71259089ce3bf46f",
+        "id": 8872,
+        "name": "Rick Moranis",
+        "order": 2,
+        "gender": 2,
+        "profilePath": "/e63UZRzHfQT0Nw4VO7nvDt607O.jpg"
+      },
+      {
+        "character": "Various",
+        "creditId": "68fd0376fa2f40f20893859e",
+        "id": 26510,
+        "name": "Eugene Levy",
+        "order": 3,
+        "gender": 2,
+        "profilePath": "/epZE1ZohKhEFCdCKYFyvtJEj0I7.jpg"
+      },
+      {
+        "character": "Various",
+        "creditId": "68fd037f647bd7307a2aa32c",
+        "id": 11514,
+        "name": "Catherine O'Hara",
+        "order": 4,
+        "gender": 1,
+        "profilePath": "/gI2RyymLJ9ZrhEyJSD5EqSvFpCX.jpg"
+      },
+      {
+        "character": "Various",
+        "creditId": "68fd0387614ffbb8c4938524",
+        "id": 519,
+        "name": "Martin Short",
+        "order": 5,
+        "gender": 2,
+        "profilePath": "/vWoZIOk7K8TSKu1IN90akswsWjZ.jpg"
+      },
+      {
+        "character": "Various",
+        "creditId": "68fd03975daf6de04beaa86d",
+        "id": 5772341,
+        "name": "John Hemphill",
+        "order": 6,
+        "gender": 0,
+        "profilePath": null
+      },
+      {
+        "character": "Various",
+        "creditId": "68fd039fc43d0599e29385ed",
+        "id": 8263,
+        "name": "Andrea Martin",
+        "order": 7,
+        "gender": 1,
+        "profilePath": "/lOP6nvTOvqpdHtEMfLCvNqUaRnp.jpg"
+      },
+      {
+        "character": "Various",
+        "creditId": "68fd55550a89ba2a7afb6c13",
+        "id": 7180,
+        "name": "John Candy",
+        "order": 8,
+        "gender": 2,
+        "profilePath": "/uvLWbMDE6UfWNF5tfrsrC9NqeEA.jpg"
+      },
+      {
+        "character": "Self",
+        "creditId": "691bbcab0e66f49aeb0b619b",
+        "id": 22861,
+        "name": "Carl Perkins",
+        "order": 500,
+        "gender": 2,
+        "profilePath": null
+      },
+      {
+        "character": "Self",
+        "creditId": "691bbdd51c141d759981c2ff",
+        "id": 103963,
+        "name": "Wendy O. Williams",
+        "order": 501,
+        "gender": 1,
+        "profilePath": "/nZ19Q78uMlHDE06vAn2Ok8kLRDA.jpg"
+      },
+      {
+        "character": "Self",
+        "creditId": "691bbde8d05fadc77f81c41e",
+        "id": 2426686,
+        "name": "Jean Beauvoir",
+        "order": 502,
+        "gender": 0,
+        "profilePath": "/43PeZOVmCdxBUUFqwYvi5VjDzX6.jpg"
+      },
+      {
+        "character": "Self",
+        "creditId": "691bbdf938d5a26522c7d291",
+        "id": 4574202,
+        "name": "Wes Beech",
+        "order": 503,
+        "gender": 0,
+        "profilePath": null
+      }
+    ],
+    "crew": []
+  },
+  "externalIds": {
+    "facebookId": null,
+    "freebaseId": null,
+    "freebaseMid": null,
+    "imdbId": "tt0081925",
+    "instagramId": null,
+    "tvdbId": 76824,
+    "tvrageId": null,
+    "twitterId": null
+  },
+  "keywords": [
+    {
+      "id": 320420,
+      "name": "hilarious"
+    },
+    {
+      "id": 322268,
+      "name": "comedy"
+    }
+  ],
+  "mediaInfo": {
+    "downloadStatus": [],
+    "downloadStatus4k": [],
+    "id": 1164,
+    "mediaType": "tv",
+    "tmdbId": 303914,
+    "tvdbId": 76824,
+    "imdbId": null,
+    "status": 3,
+    "status4k": 1,
+    "createdAt": "2026-12-07T05:26:46.000Z",
+    "updatedAt": "2026-12-07T05:26:47.000Z",
+    "lastSeasonChange": "2026-12-07T05:26:46.000Z",
+    "mediaAddedAt": "2026-12-07T05:26:46.000Z",
+    "serviceId": 0,
+    "serviceId4k": null,
+    "externalServiceId": 467,
+    "externalServiceId4k": null,
+    "externalServiceSlug": "sctv-network-90",
+    "externalServiceSlug4k": null,
+    "ratingKey": null,
+    "ratingKey4k": null,
+    "jellyfinMediaId": null,
+    "jellyfinMediaId4k": null,
+    "requests": [
+      {
+        "id": 1176,
+        "status": 2,
+        "createdAt": "2026-12-07T05:26:46.000Z",
+        "updatedAt": "2026-12-07T05:26:46.000Z",
+        "type": "tv",
+        "is4k": false,
+        "serverId": 0,
+        "profileId": 11,
+        "rootFolder": "/data/media/tv",
+        "languageProfileId": null,
+        "tags": [],
+        "isAutoRequest": false,
+        "ignoreQuota": false,
+        "media": {
+          "downloadStatus": [],
+          "downloadStatus4k": [],
+          "id": 1164,
+          "mediaType": "tv",
+          "tmdbId": 303914,
+          "tvdbId": 76824,
+          "imdbId": null,
+          "status": 3,
+          "status4k": 1,
+          "createdAt": "2026-12-07T05:26:46.000Z",
+          "updatedAt": "2026-12-07T05:26:47.000Z",
+          "lastSeasonChange": "2026-12-07T05:26:46.000Z",
+          "mediaAddedAt": "2026-12-07T05:26:46.000Z",
+          "serviceId": 0,
+          "serviceId4k": null,
+          "externalServiceId": 467,
+          "externalServiceId4k": null,
+          "externalServiceSlug": "sctv-network-90",
+          "externalServiceSlug4k": null,
+          "ratingKey": null,
+          "ratingKey4k": null,
+          "jellyfinMediaId": null,
+          "jellyfinMediaId4k": null,
+          "serviceUrl": "http://sonarr.example.com:8989/series/sctv-network-90"
+        },
+        "requestedBy": {
+          "permissions": 2,
+          "warnings": [],
+          "id": 1,
+          "plexUsername": "Opa Top",
+          "jellyfinUsername": null,
+          "username": null,
+          "recoveryLinkExpirationDate": null,
+          "userType": 1,
+          "jellyfinUserId": null,
+          "avatar": null,
+          "avatarETag": null,
+          "avatarVersion": null,
+          "movieQuotaLimit": null,
+          "movieQuotaDays": null,
+          "tvQuotaLimit": null,
+          "tvQuotaDays": null,
+          "createdAt": "2022-06-07T18:03:28.000Z",
+          "updatedAt": "2026-12-12T05:34:46.000Z",
+          "requestCount": 277,
+          "displayName": "Opa Top"
+        },
+        "modifiedBy": {
+          "permissions": 2,
+          "warnings": [],
+          "id": 1,
+          "plexUsername": "Opa Top",
+          "jellyfinUsername": null,
+          "username": null,
+          "recoveryLinkExpirationDate": null,
+          "userType": 1,
+          "jellyfinUserId": null,
+          "avatar": null,
+          "avatarETag": null,
+          "avatarVersion": null,
+          "movieQuotaLimit": null,
+          "movieQuotaDays": null,
+          "tvQuotaLimit": null,
+          "tvQuotaDays": null,
+          "createdAt": "2022-06-07T18:03:28.000Z",
+          "updatedAt": "2026-12-12T05:34:46.000Z",
+          "requestCount": 277,
+          "displayName": "Opa Top"
+        },
+        "seasons": [
+          {
+            "id": 707,
+            "seasonNumber": 1,
+            "status": 2,
+            "createdAt": "2026-12-07T05:26:46.000Z",
+            "updatedAt": "2026-12-07T05:26:46.000Z"
+          }
+        ],
+        "seasonCount": 1
+      }
+    ],
+    "issues": [],
+    "seasons": [
+      {
+        "id": 2335,
+        "seasonNumber": 1,
+        "status": 3,
+        "status4k": 1,
+        "createdAt": "2026-12-07T12:30:30.000Z",
+        "updatedAt": "2026-12-07T12:30:30.000Z"
+      },
+      {
+        "id": 2336,
+        "seasonNumber": 2,
+        "status": 1,
+        "status4k": 1,
+        "createdAt": "2026-12-07T12:30:30.000Z",
+        "updatedAt": "2026-12-07T12:30:30.000Z"
+      },
+      {
+        "id": 2337,
+        "seasonNumber": 3,
+        "status": 1,
+        "status4k": 1,
+        "createdAt": "2026-12-07T12:30:30.000Z",
+        "updatedAt": "2026-12-07T12:30:30.000Z"
+      },
+      {
+        "id": 2338,
+        "seasonNumber": 4,
+        "status": 1,
+        "status4k": 1,
+        "createdAt": "2026-12-07T12:30:30.000Z",
+        "updatedAt": "2026-12-07T12:30:30.000Z"
+      },
+      {
+        "id": 2339,
+        "seasonNumber": 5,
+        "status": 1,
+        "status4k": 1,
+        "createdAt": "2026-12-07T12:30:30.000Z",
+        "updatedAt": "2026-12-07T12:30:30.000Z"
+      },
+      {
+        "id": 2340,
+        "seasonNumber": 6,
+        "status": 1,
+        "status4k": 1,
+        "createdAt": "2026-12-07T12:30:30.000Z",
+        "updatedAt": "2026-12-07T12:30:30.000Z"
+      }
+    ],
+    "serviceUrl": "http://sonarr.example.com:8989/series/sctv-network-90"
+  },
+  "watchProviders": [],
+  "onUserWatchlist": false
+}
