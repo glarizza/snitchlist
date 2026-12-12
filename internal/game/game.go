@@ -63,6 +63,16 @@ type Game struct {
 	DB   *sql.DB
 	Rand *rand.Rand
 	Now  func() time.Time
+	// Options is the number of options per round (answer + decoys).
+	// Zero means the default of 4.
+	Options int
+}
+
+func (g *Game) optionCount() int {
+	if g.Options >= 2 {
+		return g.Options
+	}
+	return 4
 }
 
 func (g *Game) rand() *rand.Rand {
@@ -247,7 +257,7 @@ func (g *Game) pickDecoys(ctx context.Context, playerID, mediaID, answerUserID i
 		return nil, err
 	}
 
-	const maxDecoys = 3
+	maxDecoys := g.optionCount() - 1
 	if len(pool) <= maxDecoys {
 		out := make([]Option, 0, len(pool))
 		for _, c := range pool {

@@ -24,6 +24,7 @@ type Config struct {
 	AdminSeerrIDs   []int
 	OptedOutCanPlay bool
 	MinDecoys       int
+	RoundOptions    int // options per round (answer + decoys); default 6
 }
 
 // Load reads configuration from the process environment and validates it.
@@ -116,6 +117,16 @@ func load(getenv func(string) string) (Config, error) {
 			errs = append(errs, fmt.Sprintf("MIN_DECOYS %q is not a non-negative integer", v))
 		} else {
 			c.MinDecoys = n
+		}
+	}
+
+	c.RoundOptions = 6
+	if v := strings.TrimSpace(getenv("ROUND_OPTIONS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 4 {
+			errs = append(errs, fmt.Sprintf("ROUND_OPTIONS %q is not an integer >= 4", v))
+		} else {
+			c.RoundOptions = n
 		}
 	}
 

@@ -105,3 +105,23 @@ func TestLoadUsesOsEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRoundOptions(t *testing.T) {
+	c, err := load(getenvFrom(fullEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RoundOptions != 6 {
+		t.Errorf("RoundOptions default = %d, want 6", c.RoundOptions)
+	}
+	env := fullEnv()
+	env["ROUND_OPTIONS"] = "8"
+	c, err = load(getenvFrom(env))
+	if err != nil || c.RoundOptions != 8 {
+		t.Errorf("ROUND_OPTIONS=8: %d %v", c.RoundOptions, err)
+	}
+	env["ROUND_OPTIONS"] = "3" // below the >= 4 floor
+	if _, err := load(getenvFrom(env)); err == nil {
+		t.Error("ROUND_OPTIONS=3 should be rejected")
+	}
+}

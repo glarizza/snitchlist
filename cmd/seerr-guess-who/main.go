@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/glarizza/seerr-guess-who/internal/config"
+	"github.com/glarizza/seerr-guess-who/internal/game"
 	"github.com/glarizza/seerr-guess-who/internal/plexauth"
 	"github.com/glarizza/seerr-guess-who/internal/seerr"
 	"github.com/glarizza/seerr-guess-who/internal/store"
@@ -95,6 +96,7 @@ func run() error {
 		return fmt.Errorf("init web app: %w", err)
 	}
 	plexSvc.ClientIdentifier = app.ClientID()
+	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

@@ -461,3 +461,35 @@ func TestOthersCorrect(t *testing.T) {
 	}
 	_ = db
 }
+
+func TestOptionCountConfigurable(t *testing.T) {
+	db := testDB(t)
+	// One answer + 6 decoy-eligible users → 8-option rounds.
+	seedUser(t, db, 1, "Answer", 5)
+	seedUser(t, db, 98, "PlayerA", 0)
+	seedUser(t, db, 99, "PlayerB", 0)
+	m := seedMedia(t, db, 801, "movie", "Wide")
+	seedRequest(t, db, 8001, 1, m, 2, time.Now().UTC())
+	for i := 2; i <= 8; i++ {
+		seedUser(t, db, i, fmt.Sprintf("P%d", i), 10)
+		mi := seedMedia(t, db, 810+i, "movie", fmt.Sprintf("Pi%d", i))
+		seedRequest(t, db, 8010+i, i, mi, 2, time.Now().UTC())
+	}
+	g := &Game{DB: db, Rand: rand.New(rand.NewSource(3)), Options: 8}
+	round, err := g.NewRound(context.Background(), 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(round.Options) != 8 {
+		t.Errorf("options = %d, want 8", len(round.Options))
+	}
+	// Default (zero) → 4.
+	g2 := &Game{DB: db, Rand: rand.New(rand.NewSource(3))}
+	round2, err := g2.NewRound(context.Background(), 98)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(round2.Options) != 4 {
+		t.Errorf("default options = %d, want 4", len(round2.Options))
+	}
+}
