@@ -69,8 +69,19 @@ type roundView struct {
 
 // hintView drives the hint/retry fragments.
 type hintView struct {
-	RoundID         int
-	Options         []game.Option
+	RoundID int
+	Options []game.Option
+	// Media header (populated for the wrong-guess retry fragment so the
+	// content and synopsis survive the swap — playtest, 2026-12-11).
+	Title           string
+	Year            int
+	MediaType       string
+	PosterPath      string
+	Overview        string
+	Cast            []string
+	Director        string
+	Creators        []string
+	HasAbout        bool // stored synopsis/credits exist → render expanded
 	Fingerprint     *game.Fingerprint
 	Note            string
 	AttemptsLeft    int
@@ -204,16 +215,20 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !reveal.Final {
-		// Wrong guess with attempts left: no reveal (playtest decision).
+		// Wrong guess with attempts left: no reveal (playtest decision), but
+		// keep the full media card + stored synopsis so nothing is lost
+		// (playtest, 2026-12-11: "content is being lost after a guess").
 		a.Log.Debug("wrong guess, retry",
 			"user", sess.UserID, "round", roundID, "attemptsLeft", reveal.AttemptsLeft)
 		fifty, fp := a.hintState(r, roundID, sess.UserID)
-		a.renderFragment(w, "wrongguess.html", hintView{
+		view := hintView{
 			RoundID: roundID, Options: reveal.Remaining,
 			AttemptsLeft:    reveal.AttemptsLeft,
 			ShowFifty:       !fifty && len(reveal.Remaining) > 2,
 			ShowFingerprint: !fp,
-		})
+		}
+		a.fillHintMedia(r, roundID, &view)
+		a.renderFragment(w, "wrongguess.html", view)
 		return
 	}
 	a.Log.Debug("guess scored",
@@ -367,4 +382,47 @@ func (a *App) fetchOverview(ctx context.Context, tmdbID int, mediaType string) (
 	}
 	m, err := a.Seerr.Movie(ctx, tmdbID)
 	return m.Overview, err
+}
+
+// fillHintMedia loads the round's media card data (title/poster/synopsis/
+// credits) into a hintView for the wrong-guess retry fragment.
+func (a *App) fillHintMedia(r *http.Request, roundID int, view *hintView) {
+	var mediaID int
+	if err := a.DB.QueryRowContext(r.Context(),
+		`SELECT media_id FROM rounds WHERE id = ?`, roundID).Scan(&mediaID); err != nil {
+		return
+	}
+	var (
+		title     string
+		mediaType string
+		year      sql.NullInt64
+		poster    sql.NullString
+		overview  sql.NullString
+		credits   sql.NullString
+	)
+	err := a.DB.QueryRowContext(r.Context(),
+		`SELECT title, media_type, year, poster_path, overview, credits FROM media WHERE id = ?`,
+		mediaID).Scan(&title, &mediaType, &year, &poster, &overview, &credits)
+	if err != nil {
+		return
+	}
+	view.Title, view.MediaType, view.Year = title, mediaType, int(year.Int64)
+	if poster.Valid {
+		view.PosterPath = poster.String
+	}
+	if overview.Valid {
+		view.Overview = overview.String
+	}
+	if credits.Valid && credits.String != "" {
+		var sc struct {
+			Cast     []string `json:"cast"`
+			Director string   `json:"director"`
+			Creators []string `json:"creators"`
+		}
+		if json.Unmarshal([]byte(credits.String), &sc) == nil {
+			view.Cast, view.Director, view.Creators = sc.Cast, sc.Director, sc.Creators
+		}
+	}
+	view.HasAbout = view.Overview != "" || len(view.Cast) > 0 ||
+		view.Director != "" || len(view.Creators) > 0
 }

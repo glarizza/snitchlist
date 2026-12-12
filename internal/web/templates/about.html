@@ -1,17 +1,4 @@
 <div class="about">
-  {{if .Overview}}
-    <p>{{.Overview}}</p>
-  {{else}}
-    <p class="muted">No synopsis stored for this title.</p>
-  {{end}}
-  {{if .Cast}}
-    <p class="credits-line">⭐ Starring {{index .Cast 0}}{{range $i, $c := .Cast}}{{if gt $i 0}} · {{$c}}{{end}}{{end}}</p>
-  {{end}}
-  {{if .Director}}
-    <p class="credits-line">🎬 Directed by {{.Director}}</p>
-  {{end}}
-  {{if .Creators}}
-    <p class="credits-line">📺 Created by {{range $i, $c := .Creators}}{{if $i}}, {{end}}{{$c}}{{end}}</p>
-  {{end}}
+  {{template "about-body" .}}
   <p><a class="tmdb" href="{{.TMDBURL}}" target="_blank" rel="noopener">Open on TMDB ↗</a></p>
 </div>

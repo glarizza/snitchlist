@@ -1,4 +1,22 @@
 <div id="game" class="card">
+  {{if .PosterPath}}
+    <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
+  {{else}}
+    <div class="titlecard">{{.Title}}</div>
+  {{end}}
+  <p class="meta">
+    <span class="badge">{{if eq .MediaType "tv"}}TV{{else}}Movie{{end}}</span>
+    {{if .Year}} · {{.Year}}{{end}}
+  </p>
+  <h2>{{.Title}}</h2>
+  {{if .HasAbout}}
+    <div class="about">{{template "about-body" .}}</div>
+  {{else}}
+    <p><button class="hint" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
+       hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
+       <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
+    <div id="about"></div>
+  {{end}}
   <h3 class="wrong">❌ Not quite.</h3>
   <p class="meta">{{.AttemptsLeft}} guess{{if gt .AttemptsLeft 1}}es{{end}} left — try again!
     (fewer points if you get it)</p>
@@ -9,8 +27,4 @@
     {{end}}
     {{template "hint-buttons" .}}
   </div>
-  <p><button class="hint" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
-     hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
-     <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
-  <div id="about"></div>
 </div>

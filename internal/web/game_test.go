@@ -440,3 +440,47 @@ func TestAboutShowsCredits(t *testing.T) {
 		}
 	}
 }
+
+func TestWrongGuessKeepsContentAndAbout(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	round, err := app.Game.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE media SET overview = 'Keep me visible.', credits = '{"cast":["Star A"]}' WHERE id = ?`, round.MediaID); err != nil {
+		t.Fatal(err)
+	}
+	// First wrong guess → retry fragment.
+	var wrongID int
+	for _, o := range round.Options {
+		if o.UserID != round.AnswerUserID {
+			wrongID = o.UserID
+			break
+		}
+	}
+	w := do(app, http.MethodPost, fmt.Sprintf("/round/%d/guess", round.ID), token,
+		url.Values{"user_id": {strconv.Itoa(wrongID)}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("retry = %d", w.Code)
+	}
+	body := w.Body.String()
+	// Content preserved: poster/title/badge near the top.
+	if !strings.Contains(body, round.Title) {
+		t.Errorf("retry lost the title: %s", body)
+	}
+	if !strings.Contains(body, "badge") && !strings.Contains(body, "Movie") && !strings.Contains(body, "TV") {
+		t.Error("retry lost the media badge")
+	}
+	// Synopsis preserved (expanded, since it was available).
+	if !strings.Contains(body, "Keep me visible.") {
+		t.Errorf("retry lost the synopsis: %s", body)
+	}
+	if !strings.Contains(body, "Star A") {
+		t.Error("retry lost credits")
+	}
+	// About button lives above the question, not at the bottom — when the
+	// synopsis exists it renders expanded instead of behind the button.
+	if strings.Contains(body, "What is this?") {
+		t.Error("redundant about button when synopsis is expanded")
+	}
+}
