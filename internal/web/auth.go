@@ -1,0 +1,227 @@
+package web
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"errors"
+	"html/template"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/glarizza/seerr-guess-who/internal/plexauth"
+	"github.com/glarizza/seerr-guess-who/internal/store"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+const pinTimeout = 5 * time.Minute
+
+// App wires the web layer.
+type App struct {
+	DB       *sql.DB
+	Sessions *Sessions
+	Plex     plexauth.Service
+	AppURL   string
+	Log      *slog.Logger
+	Tmpl     *template.Template
+
+	clientID     string
+	pinCreatedAt sync.Map // pinID → time.Time
+}
+
+// NewApp parses templates and loads (or creates) the stable Plex client ID.
+func NewApp(db *sql.DB, plex plexauth.Service, appURL string, log *slog.Logger) (*App, error) {
+	tmpl, err := template.ParseFS(templateFS, "templates/*.html")
+	if err != nil {
+		return nil, err
+	}
+	clientID, err := store.GetSetting(db, "plex_client_id")
+	if err != nil {
+		return nil, err
+	}
+	if clientID == "" {
+		clientID, err = randomHex(16)
+		if err != nil {
+			return nil, err
+		}
+		if err := store.SetSetting(db, "plex_client_id", clientID); err != nil {
+			return nil, err
+		}
+	}
+	return &App{
+		DB:       db,
+		Sessions: &Sessions{DB: db},
+		Plex:     plex,
+		AppURL:   appURL,
+		Log:      log,
+		Tmpl:     tmpl,
+		clientID: clientID,
+	}, nil
+}
+
+// Routes returns the mux with session + CSRF middleware applied.
+func (a *App) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", Healthz(a.DB))
+	mux.HandleFunc("GET /", a.handleIndex)
+	mux.HandleFunc("GET /auth/plex/start", a.handlePlexStart)
+	mux.HandleFunc("GET /auth/callback", a.handlePlexCallback)
+	mux.HandleFunc("POST /auth/logout", a.handleLogout)
+	return withSession(a.DB, a.Sessions, recoverer(a.Log, mux))
+}
+
+// ClientID exposes the stable Plex client identifier for the plexauth service.
+func (a *App) ClientID() string { return a.clientID }
+
+func recoverer(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if err := recover(); err != nil {
+				log.Error("panic recovered", "error", err, "path", r.URL.Path)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	if _, ok := sessionFrom(r.Context()); ok {
+		http.Redirect(w, r, "/play", http.StatusFound)
+		return
+	}
+	a.render(w, r, "index.html", nil)
+}
+
+// handlePlexStart creates a PIN and redirects the browser to Plex.
+// Anonymous by design: there is no session to CSRF-protect yet, and a
+// created PIN harms no one (it simply expires).
+func (a *App) handlePlexStart(w http.ResponseWriter, r *http.Request) {
+	pin, err := a.Plex.CreatePin(r.Context())
+	if err != nil {
+		a.Log.Error("plex create pin", "error", err)
+		http.Error(w, "could not start Plex login", http.StatusBadGateway)
+		return
+	}
+	a.pinCreatedAt.Store(pin.ID, time.Now())
+	http.Redirect(w, r, plexauth.AuthURL(a.clientID, a.AppURL, pin), http.StatusFound)
+}
+
+// handlePlexCallback checks the PIN once and renders either the session
+// redirect, awaiting-refresh interstitial, or the rejection page.
+func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
+	pinID, err := strconv.ParseInt(r.URL.Query().Get("pin"), 10, 64)
+	if err != nil || pinID <= 0 {
+		http.Error(w, "missing pin", http.StatusBadRequest)
+		return
+	}
+	if created, ok := a.pinCreatedAt.Load(pinID); ok {
+		if time.Since(created.(time.Time)) > pinTimeout {
+			a.pinCreatedAt.Delete(pinID)
+			a.renderError(w, r, "That login link expired. Try signing in again.")
+			return
+		}
+	}
+
+	token, status, err := a.Plex.PinToken(r.Context(), pinID)
+	if err != nil {
+		a.Log.Error("plex pin check", "error", err, "pin", pinID)
+		http.Error(w, "could not check login", http.StatusBadGateway)
+		return
+	}
+	switch status {
+	case plexauth.PinPending:
+		w.Header().Set("Refresh", "3")
+		a.render(w, r, "waiting.html", nil)
+		return
+	case plexauth.PinExpired:
+		a.pinCreatedAt.Delete(pinID)
+		a.renderError(w, r, "That login link expired. Try signing in again.")
+		return
+	}
+
+	// Token is used exactly once for identity, then discarded (D7).
+	plexUser, err := a.Plex.User(r.Context(), token)
+	if err != nil {
+		a.Log.Error("plex user lookup", "error", err)
+		http.Error(w, "could not complete login", http.StatusBadGateway)
+		return
+	}
+
+	userID, err := a.matchUser(r.Context(), plexUser.ID)
+	if err != nil {
+		a.Log.Error("match user", "error", err)
+		http.Error(w, "could not complete login", http.StatusInternalServerError)
+		return
+	}
+	if userID == 0 {
+		a.render(w, r, "rejected.html", nil)
+		return
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := a.touchLogin(r.Context(), userID, now); err != nil {
+		a.Log.Error("touch login", "error", err)
+		http.Error(w, "could not complete login", http.StatusInternalServerError)
+		return
+	}
+	a.pinCreatedAt.Delete(pinID)
+
+	sess, err := a.Sessions.Create(r.Context(), userID)
+	if err != nil {
+		a.Log.Error("create session", "error", err)
+		http.Error(w, "could not complete login", http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, sessionCookie(sess, a.AppURL))
+	http.Redirect(w, r, "/play", http.StatusFound)
+}
+
+func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		_ = a.Sessions.Delete(r.Context(), c.Value)
+	}
+	http.SetCookie(w, clearedSessionCookie(a.AppURL))
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// matchUser maps a Plex ID to an active Seerr user ID; 0 means no match.
+func (a *App) matchUser(ctx context.Context, plexID int64) (int, error) {
+	var id int
+	err := a.DB.QueryRowContext(ctx,
+		`SELECT id FROM users WHERE plex_id = ? AND deleted = 0`, plexID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
+func (a *App) touchLogin(ctx context.Context, userID int, now string) error {
+	_, err := a.DB.ExecContext(ctx, `
+		UPDATE users SET
+			first_login_at = COALESCE(first_login_at, ?),
+			last_login_at = ?
+		WHERE id = ?`, now, now, userID)
+	return err
+}
+
+func (a *App) render(w http.ResponseWriter, r *http.Request, name string, data any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := a.Tmpl.ExecuteTemplate(w, name, data); err != nil {
+		a.Log.Error("render", "template", name, "error", err)
+	}
+}
+
+func (a *App) renderError(w http.ResponseWriter, r *http.Request, msg string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	a.Tmpl.ExecuteTemplate(w, "error.html", map[string]string{"Message": msg}) //nolint:errcheck
+}

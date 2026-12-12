@@ -11,16 +11,6 @@ import (
 	"github.com/glarizza/seerr-guess-who/internal/store"
 )
 
-func testDB(t *testing.T) *sql.DB {
-	t.Helper()
-	db, err := store.Open(t.TempDir() + "/h.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return db
-}
-
 func doHealth(db *sql.DB) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	w := httptest.NewRecorder()
@@ -29,7 +19,7 @@ func doHealth(db *sql.DB) *httptest.ResponseRecorder {
 }
 
 func TestHealthzNoSyncYet(t *testing.T) {
-	db := testDB(t)
+	db := openWebTestDB(t)
 	w := doHealth(db)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("code = %d, want 503", w.Code)
@@ -42,7 +32,7 @@ func TestHealthzNoSyncYet(t *testing.T) {
 }
 
 func TestHealthzAfterSync(t *testing.T) {
-	db := testDB(t)
+	db := openWebTestDB(t)
 	if err := store.SetSetting(db, "last_sync_ok_at", "2026-12-11T21:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +60,7 @@ func TestHealthzAfterSync(t *testing.T) {
 }
 
 func TestHealthzNeverLeaksEnv(t *testing.T) {
-	db := testDB(t)
+	db := openWebTestDB(t)
 	w := doHealth(db)
 	for _, secret := range []string{"SEERR", "API_KEY", "api_key"} {
 		if strings.Contains(w.Body.String(), secret) {

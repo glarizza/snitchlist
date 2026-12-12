@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/glarizza/seerr-guess-who/internal/config"
+	"github.com/glarizza/seerr-guess-who/internal/plexauth"
 	"github.com/glarizza/seerr-guess-who/internal/seerr"
 	"github.com/glarizza/seerr-guess-who/internal/store"
 	"github.com/glarizza/seerr-guess-who/internal/sync"
@@ -86,6 +87,15 @@ func run() error {
 		HasStartDate: cfg.HasStartDate,
 	}
 
+	// Web app: Plex service gets its stable client ID from the app (stored
+	// in settings so it survives restarts).
+	plexSvc := plexauth.NewHTTPService("")
+	app, err := web.NewApp(db, plexSvc, cfg.AppURL, log)
+	if err != nil {
+		return fmt.Errorf("init web app: %w", err)
+	}
+	plexSvc.ClientIdentifier = app.ClientID()
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -113,15 +123,9 @@ func run() error {
 		}
 	}()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", web.Healthz(db))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r)
-	})
-
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           mux,
+		Handler:           app.Routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

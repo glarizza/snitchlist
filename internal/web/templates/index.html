@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guess Who?</title>
+  <style>
+    :root { color-scheme: dark light; }
+    body { font-family: system-ui, sans-serif; margin: 2rem; text-align: center; }
+    h1 { margin-bottom: 0.3rem; }
+    .btn { display: inline-block; padding: 0.8rem 1.6rem; font-size: 1.1rem;
+           border-radius: 10px; border: none; background: #e5a00d; color: #000;
+           text-decoration: none; cursor: pointer; }
+    .muted { color: #888; }
+    .card { max-width: 26rem; margin: 3rem auto; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🎬 Guess Who?</h1>
+    <p class="muted">Someone on this server requested it. <strong>Who?</strong></p>
+    <p><a class="btn" href="/auth/plex/start">Sign in with Plex</a></p>
+  </div>
+</body>
+</html>

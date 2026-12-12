@@ -2,8 +2,12 @@ package store
 
 import (
 	"database/sql"
+	"io/fs"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/glarizza/seerr-guess-who/migrations"
 )
 
 func openTemp(t *testing.T) *sql.DB {
@@ -46,8 +50,18 @@ func TestMigrationsIdempotent(t *testing.T) {
 	if err := db2.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 1 {
-		t.Errorf("schema_migrations rows = %d, want 1 (no re-apply)", n)
+	entries, err := fs.ReadDir(migrations.FS, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			want++
+		}
+	}
+	if n != want {
+		t.Errorf("schema_migrations rows = %d, want %d (no re-apply)", n, want)
 	}
 }
 
