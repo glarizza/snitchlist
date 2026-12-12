@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guess Who? — Before you play</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+    .wrap { max-width: 30rem; margin: 0 auto; padding: 1.5rem 1rem; }
+    .card { background: #1c1c1e; border-radius: 14px; padding: 1.2rem; }
+    .btn { display: inline-block; padding: 0.8rem 1.4rem; font-size: 1rem; border-radius: 10px;
+           border: none; cursor: pointer; }
+    .btn-primary { background: #e5a00d; color: #000; }
+    .btn-ghost { background: none; color: #999; border: 1px solid #444; }
+    .muted { color: #999; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Hey {{.Name}} 👋</h1>
+      <p>This game shows other players <strong>which requests are yours</strong>.</p>
+      <p class="muted">You can opt out at any time in Settings — your requests
+        leave the game immediately, and past rounds answered by you are deleted.</p>
+      <p>
+        <form method="post" action="/notice/ack" style="display:inline">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <button class="btn btn-primary" type="submit">Got it</button>
+        </form>
+        &nbsp;
+        <form method="post" action="/notice/optout" style="display:inline">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <button class="btn btn-ghost" type="submit">Opt me out</button>
+        </form>
+      </p>
+    </div>
+  </div>
+</body>
+</html>

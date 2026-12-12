@@ -17,6 +17,7 @@ import (
 
 	"github.com/glarizza/seerr-guess-who/internal/game"
 	"github.com/glarizza/seerr-guess-who/internal/plexauth"
+	"github.com/glarizza/seerr-guess-who/internal/privacy"
 	"github.com/glarizza/seerr-guess-who/internal/seerr"
 )
 
@@ -59,6 +60,8 @@ func gameWorld(t *testing.T) (*App, *sql.DB, int, string) {
 		t.Fatal(err)
 	}
 	app.Game = &game.Game{DB: db, Rand: rand.New(rand.NewSource(9))}
+	app.Privacy = &privacy.Service{DB: db}
+	app.OptedOutCanPlay = true
 	sess, err := app.Sessions.Create(t.Context(), 2) // Bob plays
 	if err != nil {
 		t.Fatal(err)

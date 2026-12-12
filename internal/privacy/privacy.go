@@ -1,0 +1,353 @@
+// Package privacy implements the user-facing privacy controls
+// (design doc §7): opt-out/opt-in, hidden titles, export, delete, the
+// first-login notice, and the audit log. Every action is recorded.
+//
+// The eligibility view already excludes opted-out users (as requesters and
+// as decoy candidates via pickDecoys); this package handles the state
+// changes and the cleanup D9/D11 require.
+package privacy
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// ErrNotFound means the target user or media doesn't exist.
+var ErrNotFound = errors.New("not found")
+
+// Service performs privacy actions against the store.
+type Service struct {
+	DB  *sql.DB
+	Now func() time.Time
+}
+
+func (s *Service) now() string {
+	t := time.Now().UTC()
+	if s.Now != nil {
+		t = s.Now()
+	}
+	return t.Format(time.RFC3339Nano)
+}
+
+func (s *Service) audit(ctx context.Context, tx *sql.Tx, actorID int, action, target, detail string) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO audit_log (actor_id, action, target, detail, created_at)
+		VALUES (?, ?, ?, ?, ?)`, actorID, action, target, detail, s.now())
+	return err
+}
+
+// userExists verifies a user id.
+func userExists(ctx context.Context, tx *sql.Tx, userID int) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE id = ?`, userID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// OptOut removes a user from the game everywhere (D9): flag set, their
+// answer-rounds deleted, audited. (Daily-set removal arrives with M5.)
+func (s *Service) OptOut(ctx context.Context, actorID, targetID int, detail string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := userExists(ctx, tx, targetID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET opted_out = 1, opted_out_at = ? WHERE id = ?`, s.now(), targetID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM rounds WHERE answer_user_id = ?`, targetID); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, tx, actorID, "opt_out", fmt.Sprint(targetID), detail); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// OptIn reverses OptOut. Deleted rounds do not come back.
+func (s *Service) OptIn(ctx context.Context, actorID, targetID int, detail string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := userExists(ctx, tx, targetID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET opted_out = 0, opted_out_at = NULL WHERE id = ?`, targetID); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, tx, actorID, "opt_in", fmt.Sprint(targetID), detail); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// HideMedia removes a title from the pool and deletes its past rounds.
+func (s *Service) HideMedia(ctx context.Context, actorID, mediaID int, scope, detail string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO hidden_media (media_id, hidden_by, scope, created_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(media_id, hidden_by) DO NOTHING`, mediaID, actorID, scope, s.now()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM rounds WHERE media_id = ?`, mediaID); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, tx, actorID, "hide_media", fmt.Sprint(mediaID), scope+" "+detail); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// UnhideMedia removes the caller's own hide of a title.
+func (s *Service) UnhideMedia(ctx context.Context, actorID, mediaID int, detail string) error {
+	return s.unhide(ctx, actorID, mediaID, false, detail)
+}
+
+// UnhideMediaAny removes any hide of a title (admin on-behalf action).
+func (s *Service) UnhideMediaAny(ctx context.Context, actorID, mediaID int, detail string) error {
+	return s.unhide(ctx, actorID, mediaID, true, detail)
+}
+
+func (s *Service) unhide(ctx context.Context, actorID, mediaID int, any_ bool, detail string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	q := `DELETE FROM hidden_media WHERE media_id = ?`
+	args := []any{mediaID}
+	if !any_ {
+		q += ` AND hidden_by = ?`
+		args = append(args, actorID)
+	}
+	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, tx, actorID, "unhide_media", fmt.Sprint(mediaID), detail); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ExportData builds the user's JSON export (design doc §7.2): profile,
+// settings flags, their requests as the game sees them, and their rounds.
+// Every export is audited.
+func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, error) {
+	var (
+		id                            int
+		name, avatar                  string
+		optedOut, hideLB              int
+		notice, firstLogin, lastLogin string
+	)
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT id, display_name, COALESCE(avatar_url,''), opted_out,
+		       hide_from_leaderboards, COALESCE(notice_ack_at,''),
+		       COALESCE(first_login_at,''), COALESCE(last_login_at,'')
+		FROM users WHERE id = ?`, userID).
+		Scan(&id, &name, &avatar, &optedOut, &hideLB, &notice, &firstLogin, &lastLogin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	type requestExport struct {
+		Title     string `json:"title"`
+		Year      int    `json:"year"`
+		MediaType string `json:"media_type"`
+		Status    int    `json:"status"`
+		Is4K      bool   `json:"is_4k"`
+		CreatedAt string `json:"created_at"`
+	}
+	rrows, err := s.DB.QueryContext(ctx, `
+		SELECT m.title, COALESCE(m.year,0), m.media_type, r.status, r.is_4k, r.created_at
+		FROM requests r JOIN media m ON m.id = r.media_id
+		WHERE r.requested_by = ? AND r.deleted = 0
+		ORDER BY r.created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	var requests []requestExport
+	for rrows.Next() {
+		var e requestExport
+		var is4k int
+		if err := rrows.Scan(&e.Title, &e.Year, &e.MediaType, &e.Status, &is4k, &e.CreatedAt); err != nil {
+			rrows.Close()
+			return nil, err
+		}
+		e.Is4K = is4k == 1
+		requests = append(requests, e)
+	}
+	rrows.Close()
+	if err := rrows.Err(); err != nil {
+		return nil, err
+	}
+
+	type roundExport struct {
+		Title     string `json:"title"`
+		MediaType string `json:"media_type"`
+		Mode      string `json:"mode"`
+		DailyDate string `json:"daily_date,omitempty"`
+		Guessed   string `json:"guessed,omitempty"`
+		Correct   *bool  `json:"correct"`
+		Points    *int   `json:"points"`
+		CreatedAt string `json:"created_at"`
+	}
+	qrows, err := s.DB.QueryContext(ctx, `
+		SELECT m.title, m.media_type, r.mode, COALESCE(r.daily_date,''),
+		       COALESCE(u.display_name,''), r.correct, r.points, r.created_at
+		FROM rounds r JOIN media m ON m.id = r.media_id
+		LEFT JOIN users u ON u.id = r.guessed_user_id
+		WHERE r.player_id = ?
+		ORDER BY r.created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	var rounds []roundExport
+	for qrows.Next() {
+		var e roundExport
+		var correct, points sql.NullInt64
+		if err := qrows.Scan(&e.Title, &e.MediaType, &e.Mode, &e.DailyDate,
+			&e.Guessed, &correct, &points, &e.CreatedAt); err != nil {
+			qrows.Close()
+			return nil, err
+		}
+		if correct.Valid {
+			v := correct.Int64 == 1
+			e.Correct = &v
+		}
+		if points.Valid {
+			v := int(points.Int64)
+			e.Points = &v
+		}
+		rounds = append(rounds, e)
+	}
+	qrows.Close()
+	if err := qrows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Audit the export (design doc §7.2: every privacy action is recorded).
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.audit(ctx, tx, userID, "export", fmt.Sprint(userID), "self"); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"profile": map[string]any{
+			"id":                     id,
+			"display_name":           name,
+			"avatar_url":             avatar,
+			"opted_out":              optedOut == 1,
+			"hide_from_leaderboards": hideLB == 1,
+			"notice_ack_at":          notice,
+			"first_login_at":         firstLogin,
+			"last_login_at":          lastLogin,
+		},
+		"requests": requests,
+		"rounds":   rounds,
+	}, nil
+}
+
+// DeleteMyData removes the user's game data: rounds, sessions, daily
+// results, and the notice flag. The opt-out status is KEPT (design doc
+// §7.2: deleting data must not quietly opt someone back in).
+func (s *Service) DeleteMyData(ctx context.Context, userID int, detail string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := userExists(ctx, tx, userID); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM rounds WHERE player_id = ?`,
+		`DELETE FROM sessions WHERE user_id = ?`,
+		`UPDATE users SET notice_ack_at = NULL WHERE id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, userID); err != nil {
+			return err
+		}
+	}
+	if err := s.audit(ctx, tx, userID, "delete_data", fmt.Sprint(userID), detail); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AckNotice records the first-login privacy notice being acknowledged.
+func (s *Service) AckNotice(ctx context.Context, userID int) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET notice_ack_at = ? WHERE id = ? AND notice_ack_at IS NULL`, s.now(), userID); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, tx, userID, "notice_ack", fmt.Sprint(userID), ""); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AuditEntry is one audit log row.
+type AuditEntry struct {
+	ID        int
+	ActorID   sql.NullInt64
+	Action    string
+	Target    sql.NullString
+	Detail    sql.NullString
+	CreatedAt string
+}
+
+// AuditList returns the most recent audit entries.
+func (s *Service) AuditList(ctx context.Context, limit int) ([]AuditEntry, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, actor_id, action, COALESCE(target,''), COALESCE(detail,''), created_at
+		FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditEntry
+	for rows.Next() {
+		var e AuditEntry
+		if err := rows.Scan(&e.ID, &e.ActorID, &e.Action, &e.Target, &e.Detail, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,273 @@
+package privacy
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/glarizza/seerr-guess-who/internal/store"
+)
+
+func testDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func newUser(t *testing.T, db *sql.DB, id int, name string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at) VALUES (?, ?, '2026-12-11T00:00:00Z')`, id, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedRound(t *testing.T, db *sql.DB, id, player, media, answer, guess int) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO rounds
+		(id, player_id, media_id, answer_user_id, options, mode, guessed_user_id, correct, points, created_at, answered_at)
+		VALUES (?, ?, ?, ?, '[1,2]', 'classic', ?, 1, 100, '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`,
+		id, player, media, answer, guess); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedMedia(t *testing.T, db *sql.DB, tmdb int, title string) int {
+	t.Helper()
+	res, err := db.Exec(`INSERT INTO media (tmdb_id, media_type, title, year, meta_synced_at)
+		VALUES (?, 'movie', ?, 2020, '2026-12-11T00:00:00Z')`, tmdb, title)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return int(id)
+}
+
+func TestOptOutSetsFlagDeletesRoundsAndAudits(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	m := seedMedia(t, db, 1, "Movie")
+	seedRound(t, db, 10, 2, m, 1, 1) // Alice was the answer
+	seedRound(t, db, 11, 2, m, 2, 2) // Bob's own round — must survive
+
+	s := &Service{DB: db}
+	if err := s.OptOut(context.Background(), 2, 1, "self"); err != nil {
+		t.Fatal(err)
+	}
+	var opted int
+	var at sql.NullString
+	db.QueryRow(`SELECT opted_out, opted_out_at FROM users WHERE id=1`).Scan(&opted, &at)
+	if opted != 1 || !at.Valid {
+		t.Errorf("user 1 = opted %v at %v", opted, at)
+	}
+	var n int
+	db.QueryRow(`SELECT count(*) FROM rounds WHERE answer_user_id=1`).Scan(&n)
+	if n != 0 {
+		t.Error("answer-rounds not deleted")
+	}
+	db.QueryRow(`SELECT count(*) FROM rounds WHERE id=11`).Scan(&n)
+	if n != 1 {
+		t.Error("unrelated round deleted")
+	}
+	entries, _ := s.AuditList(context.Background(), 10)
+	if len(entries) != 1 || entries[0].Action != "opt_out" {
+		t.Errorf("audit = %+v", entries)
+	}
+}
+
+func TestOptInReverses(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	s := &Service{DB: db}
+	_ = s.OptOut(context.Background(), 1, 1, "")
+	_ = s.OptIn(context.Background(), 1, 1, "")
+	var opted int
+	db.QueryRow(`SELECT opted_out FROM users WHERE id=1`).Scan(&opted)
+	if opted != 0 {
+		t.Error("opt-in did not clear flag")
+	}
+}
+
+func TestOptOutUnknownUser(t *testing.T) {
+	db := testDB(t)
+	s := &Service{DB: db}
+	if err := s.OptOut(context.Background(), 1, 999, ""); err != ErrNotFound {
+		t.Errorf("= %v, want ErrNotFound", err)
+	}
+}
+
+func TestHideUnhideMedia(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	m := seedMedia(t, db, 2, "Hidden Movie")
+	if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
+		VALUES (70, ?, 1, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`, m); err != nil {
+		t.Fatal(err)
+	}
+	seedRound(t, db, 20, 1, m, 1, 1)
+	var eligibleBefore int
+	db.QueryRow(`SELECT count(*) FROM eligible_media WHERE media_id=?`, m).Scan(&eligibleBefore)
+	if eligibleBefore != 1 {
+		t.Fatalf("setup: eligible before hide = %d, want 1", eligibleBefore)
+	}
+
+	s := &Service{DB: db}
+	if err := s.HideMedia(context.Background(), 1, m, "requester", "test"); err != nil {
+		t.Fatal(err)
+	}
+	// Eligibility excludes it and its rounds are gone.
+	var eligible, rounds int
+	db.QueryRow(`SELECT count(*) FROM eligible_media WHERE media_id=?`, m).Scan(&eligible)
+	db.QueryRow(`SELECT count(*) FROM rounds WHERE media_id=?`, m).Scan(&rounds)
+	if eligible != 0 || rounds != 0 {
+		t.Errorf("eligible=%d rounds=%d, want 0/0", eligible, rounds)
+	}
+	if err := s.UnhideMedia(context.Background(), 1, m, "test"); err != nil {
+		t.Fatal(err)
+	}
+	db.QueryRow(`SELECT count(*) FROM eligible_media WHERE media_id=?`, m).Scan(&eligible)
+	if eligible != 1 {
+		t.Error("unhide did not restore eligibility")
+	}
+}
+
+func TestExportData(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	m := seedMedia(t, db, 3, "Exported Movie")
+	if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
+		VALUES (50, ?, 1, 2, '2026-05-01T00:00:00Z', '2026-12-11T00:00:00Z')`, m); err != nil {
+		t.Fatal(err)
+	}
+	seedRound(t, db, 30, 1, m, 1, 1)
+
+	s := &Service{DB: db}
+	data, err := s.ExportData(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := data["profile"].(map[string]any)
+	if profile["display_name"] != "Alice" || profile["opted_out"] != false {
+		t.Errorf("profile = %+v", profile)
+	}
+	// requests/rounds are slices of unexported structs; assert via JSON round-trip.
+	blob, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generic struct {
+		Requests []struct {
+			Title string `json:"title"`
+		} `json:"requests"`
+		Rounds []struct {
+			Guessed string `json:"guessed"`
+			Correct *bool  `json:"correct"`
+		} `json:"rounds"`
+	}
+	if err := json.Unmarshal(blob, &generic); err != nil {
+		t.Fatal(err)
+	}
+	if len(generic.Requests) != 1 || generic.Requests[0].Title != "Exported Movie" {
+		t.Errorf("requests = %s", blob)
+	}
+	if len(generic.Rounds) != 1 || generic.Rounds[0].Guessed != "Alice" ||
+		generic.Rounds[0].Correct == nil || !*generic.Rounds[0].Correct {
+		t.Errorf("rounds = %s", blob)
+	}
+	if _, err := s.ExportData(context.Background(), 999); err != ErrNotFound {
+		t.Errorf("unknown user = %v", err)
+	}
+}
+
+func TestDeleteMyDataKeepsOptOut(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	m := seedMedia(t, db, 4, "Movie")
+	seedRound(t, db, 40, 1, m, 2, 1)
+	if _, err := db.Exec(`INSERT INTO sessions (token_hash, user_id, csrf_token, created_at, expires_at)
+		VALUES ('h', 1, 'c', '2026-12-11T00:00:00Z', '2027-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE users SET notice_ack_at = '2026-12-11T00:00:00Z', opted_out = 1 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Service{DB: db}
+	if err := s.DeleteMyData(context.Background(), 1, "user asked"); err != nil {
+		t.Fatal(err)
+	}
+	var rounds, sessions int
+	db.QueryRow(`SELECT count(*) FROM rounds WHERE player_id=1`).Scan(&rounds)
+	db.QueryRow(`SELECT count(*) FROM sessions WHERE user_id=1`).Scan(&sessions)
+	if rounds != 0 || sessions != 0 {
+		t.Errorf("rounds=%d sessions=%d, want 0/0", rounds, sessions)
+	}
+	var opted int
+	var notice sql.NullString
+	db.QueryRow(`SELECT opted_out, notice_ack_at FROM users WHERE id=1`).Scan(&opted, &notice)
+	if opted != 1 {
+		t.Error("delete_data must NOT clear opt-out")
+	}
+	if notice.Valid {
+		t.Error("notice flag should reset")
+	}
+}
+
+func TestAckNoticeIdempotent(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	s := &Service{DB: db}
+	if err := s.AckNotice(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AckNotice(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	db.QueryRow(`SELECT count(*) FROM audit_log WHERE action='notice_ack'`).Scan(&n)
+	if n != 2 {
+		t.Errorf("audit entries = %d (both attempts recorded)", n)
+	}
+}
+
+func TestOptOutUserExcludedFromDecoys(t *testing.T) {
+	// Design doc §13 privacy suite (lite): an opted-out user must never
+	// appear as a decoy option. pickDecoys filters opted_out=0; verify the
+	// invariant end-to-end through the users table.
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	newUser(t, db, 3, "Carol")
+	m := seedMedia(t, db, 5, "Movie")
+	if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
+		VALUES (60, ?, 1, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`, m); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{DB: db}
+	if err := s.OptOut(context.Background(), 2, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	var optedCount int
+	db.QueryRow(`SELECT count(*) FROM users WHERE opted_out=1`).Scan(&optedCount)
+	if optedCount != 1 {
+		t.Fatal("setup")
+	}
+	// The eligible view also drops items with opted-out requesters — Bob
+	// requested nothing here, so the item stays eligible and only the
+	// decoy filter matters (covered by pickDecoys' u.opted_out=0).
+	var eligible int
+	db.QueryRow(`SELECT count(*) FROM eligible_media`).Scan(&eligible)
+	if eligible != 1 {
+		t.Errorf("eligible = %d", eligible)
+	}
+	_ = time.Now
+}

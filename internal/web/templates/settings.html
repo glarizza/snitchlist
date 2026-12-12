@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guess Who? — Settings</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+    .wrap { max-width: 30rem; margin: 0 auto; padding: 1.5rem 1rem; }
+    .card { background: #1c1c1e; border-radius: 14px; padding: 1.2rem; margin-bottom: 1rem; }
+    h2 { margin-top: 0; font-size: 1.1rem; }
+    .btn { display: inline-block; padding: 0.6rem 1.2rem; font-size: 0.95rem; border-radius: 10px;
+           border: none; cursor: pointer; }
+    .btn-primary { background: #e5a00d; color: #000; }
+    .btn-ghost { background: none; color: #999; border: 1px solid #444; }
+    .btn-danger { background: none; color: #ff453a; border: 1px solid #5a2a28; }
+    .muted { color: #999; font-size: 0.9rem; }
+    a { color: #64d2ff; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Settings</h1>
+    <div class="card">
+      <h2>Participation</h2>
+      {{if .OptedOut}}
+        <p class="muted">You are opted out. Your requests are out of the pool and
+          you never appear as a decoy. {{if .CanPlay}}You can still guess other
+          people's requests.{{end}}</p>
+        <form method="post">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <input type="hidden" name="action" value="optin">
+          <button class="btn btn-primary" type="submit">Opt back in</button>
+        </form>
+      {{else}}
+        <p class="muted">You're in the game by default: your requests appear as
+          rounds and you can appear as a decoy.</p>
+        <form method="post">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <input type="hidden" name="action" value="optout">
+          <button class="btn btn-ghost" type="submit">Opt me out</button>
+        </form>
+      {{end}}
+    </div>
+    <div class="card">
+      <h2>Leaderboards</h2>
+      {{if .HideFromLB}}
+        <p class="muted">You're hidden from leaderboards (you still play).</p>
+        <form method="post">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <input type="hidden" name="action" value="leaderboard_show">
+          <button class="btn btn-ghost" type="submit">Show me</button>
+        </form>
+      {{else}}
+        <p class="muted">You're on the leaderboards.</p>
+        <form method="post">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <input type="hidden" name="action" value="leaderboard_hide">
+          <button class="btn btn-ghost" type="submit">Hide me</button>
+        </form>
+      {{end}}
+    </div>
+    <div class="card">
+      <h2>Your data</h2>
+      <p><a href="/me/requests">My requests</a> — hide titles you'd rather not see in the game.</p>
+      <p><a href="/me/export">Export my data</a> (JSON download).</p>
+      <form method="post" action="/me/delete"
+            onsubmit="return confirm('Delete all your game data? This logs you out. Your opt-out status is kept.');">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <button class="btn btn-danger" type="submit">Delete my game data</button>
+      </form>
+    </div>
+    {{if .IsAdmin}}<p><a href="/admin">Admin</a></p>{{end}}
+    <p><a href="/play">← Back to the game</a></p>
+  </div>
+</body>
+</html>

@@ -27,12 +27,25 @@ func (a *App) requireSession(next http.HandlerFunc) http.HandlerFunc {
 
 func (a *App) handlePlay(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
+	f, err := a.loadFlags(sess)
+	if err == nil {
+		if !f.NoticeAcked {
+			http.Redirect(w, r, "/notice", http.StatusFound)
+			return
+		}
+		if a.blockedForOptOut(w, r, f) {
+			return
+		}
+	}
 	a.render(w, r, "play.html", map[string]any{"CSRFToken": sess.CSRFToken})
 }
 
 // handleRound creates the next classic round and returns the fragment.
 func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
+	if f, err := a.loadFlags(sess); err == nil && a.blockedForOptOut(w, r, f) {
+		return
+	}
 	if !a.roundLimiter.allow(sess.UserID) {
 		a.Log.Warn("rate limited: round", "user", sess.UserID)
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)

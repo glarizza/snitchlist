@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guess Who? — Admin</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+    .wrap { max-width: 44rem; margin: 0 auto; padding: 1.5rem 1rem; }
+    .card { background: #1c1c1e; border-radius: 14px; padding: 1rem 1.2rem; margin-bottom: 1rem; }
+    h2 { margin-top: 0; font-size: 1.05rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    td, th { text-align: left; padding: 0.35rem 0.4rem; border-bottom: 1px solid #2c2c2e; }
+    .btn { padding: 0.3rem 0.8rem; font-size: 0.8rem; border-radius: 8px; border: 1px solid #444;
+           background: none; color: #ccc; cursor: pointer; }
+    .muted { color: #999; font-size: 0.85rem; }
+    .warn { color: #ff9f0a; }
+    a { color: #64d2ff; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Admin</h1>
+    <div class="card">
+      <h2>Sync</h2>
+      <p class="muted">Last Seerr sync: {{if .LastSync}}{{.LastSync}}{{else}}never{{end}}
+        {{if .LastErr}}· <span class="warn">last error: {{.LastErr}}</span>{{end}}<br>
+        Last watch sync: {{if .LastWatch}}{{.LastWatch}}{{else}}never{{end}}</p>
+      <form method="post">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="action" value="sync">
+        <button class="btn" type="submit">Sync now</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Users</h2>
+      <table>
+        <tr><th>User</th><th>Status</th><th></th></tr>
+        {{range .Users}}
+        <tr>
+          <td>{{.DisplayName}}{{if .IsAdmin}} <span class="muted">(admin)</span>{{end}}</td>
+          <td class="muted">
+            {{if .Deleted}}removed from Seerr{{else if .OptedOut}}opted out{{else}}in game{{end}}
+          </td>
+          <td>
+            {{if not .Deleted}}
+            <form method="post" style="display:inline">
+              <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+              <input type="hidden" name="user_id" value="{{.ID}}">
+              {{if .OptedOut}}
+                <input type="hidden" name="action" value="opt_in">
+                <button class="btn" type="submit">Opt in</button>
+              {{else}}
+                <input type="hidden" name="action" value="opt_out">
+                <button class="btn" type="submit">Opt out</button>
+              {{end}}
+            </form>
+            {{end}}
+          </td>
+        </tr>
+        {{end}}
+      </table>
+    </div>
+    <div class="card">
+      <h2>Hidden titles</h2>
+      {{range .Hidden}}
+        <p style="margin:0.3rem 0">
+          <strong>{{.Title}}</strong> <span class="muted">— hidden by {{.HiddenBy}} ({{.Scope}})</span>
+          <form method="post" style="display:inline">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="media_id" value="{{.MediaID}}">
+            <input type="hidden" name="action" value="unhide">
+            <button class="btn" type="submit">Unhide</button>
+          </form>
+        </p>
+      {{else}}
+        <p class="muted">Nothing hidden.</p>
+      {{end}}
+    </div>
+    <div class="card">
+      <h2>Audit log (latest 50)</h2>
+      <table>
+        <tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th></tr>
+        {{range .Audit}}
+        <tr>
+          <td class="muted">{{.CreatedAt}}</td>
+          <td>{{if .ActorID.Valid}}{{.ActorID.Int64}}{{else}}system{{end}}</td>
+          <td>{{.Action}}</td>
+          <td class="muted">{{.Target}}</td>
+        </tr>
+        {{end}}
+      </table>
+    </div>
+    <p><a href="/settings">← Settings</a></p>
+  </div>
+</body>
+</html>

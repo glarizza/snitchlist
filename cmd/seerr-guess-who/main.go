@@ -18,6 +18,7 @@ import (
 	"github.com/glarizza/seerr-guess-who/internal/config"
 	"github.com/glarizza/seerr-guess-who/internal/game"
 	"github.com/glarizza/seerr-guess-who/internal/plexauth"
+	"github.com/glarizza/seerr-guess-who/internal/privacy"
 	"github.com/glarizza/seerr-guess-who/internal/seerr"
 	"github.com/glarizza/seerr-guess-who/internal/store"
 	"github.com/glarizza/seerr-guess-who/internal/sync"
@@ -110,6 +111,18 @@ func run() error {
 	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound,
 		WatchFilter: cfg.RoundFilter}
 	app.Seerr = client
+	app.Privacy = &privacy.Service{DB: db}
+	app.AdminSeerrIDs = cfg.AdminSeerrIDs
+	app.OptedOutCanPlay = cfg.OptedOutCanPlay
+	app.RunSync = func() {
+		runCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if _, err := syncer.RunOnce(runCtx); err != nil {
+			log.Error("manual sync failed", "error", err)
+		} else {
+			log.Info("manual sync complete")
+		}
+	}
 
 	if !strings.HasPrefix(cfg.AppURL, "https://") &&
 		!strings.Contains(cfg.AppURL, "localhost") && cfg.AppURL != "" {

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guess Who? — My requests</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+    .wrap { max-width: 34rem; margin: 0 auto; padding: 1.5rem 1rem; }
+    .card { background: #1c1c1e; border-radius: 14px; padding: 0.9rem 1.1rem; margin-bottom: 0.7rem;
+            display: flex; justify-content: space-between; align-items: center; gap: 0.8rem; }
+    .btn { padding: 0.4rem 0.9rem; font-size: 0.85rem; border-radius: 8px; border: 1px solid #444;
+           background: none; color: #999; cursor: pointer; white-space: nowrap; }
+    .muted { color: #999; font-size: 0.85rem; }
+    .badge { display: inline-block; padding: 0.05rem 0.45rem; border-radius: 6px;
+             background: #333; font-size: 0.75rem; }
+    a { color: #64d2ff; }
+    h1 { font-size: 1.3rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>My requests</h1>
+    <p class="muted">Hiding a title removes it from the game (and deletes its
+      past rounds) for everyone.</p>
+    {{range .Requests}}
+      <div class="card">
+        <div>
+          <strong>{{.Title}}</strong>{{if .Year}} <span class="muted">({{.Year}})</span>{{end}}<br>
+          <span class="badge">{{if eq .MediaType "tv"}}TV{{else}}Movie{{end}}</span>
+          {{if .Is4K}}<span class="badge">4K</span>{{end}}
+          <span class="muted"> · {{.CreatedAt}}</span>
+        </div>
+        {{if .Hidden}}
+          <form method="post" action="/me/requests/unhide">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="media_id" value="{{.MediaID}}">
+            <button class="btn" type="submit">Unhide</button>
+          </form>
+        {{else}}
+          <form method="post" action="/me/requests/hide">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="media_id" value="{{.MediaID}}">
+            <button class="btn" type="submit">Hide</button>
+          </form>
+        {{end}}
+      </div>
+    {{else}}
+      <p class="muted">No requests yet.</p>
+    {{end}}
+    <p><a href="/settings">← Settings</a></p>
+  </div>
+</body>
+</html>

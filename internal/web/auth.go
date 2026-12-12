@@ -15,6 +15,7 @@ import (
 
 	"github.com/glarizza/seerr-guess-who/internal/game"
 	"github.com/glarizza/seerr-guess-who/internal/plexauth"
+	"github.com/glarizza/seerr-guess-who/internal/privacy"
 	"github.com/glarizza/seerr-guess-who/internal/seerr"
 	"github.com/glarizza/seerr-guess-who/internal/store"
 )
@@ -33,12 +34,19 @@ type App struct {
 	Sessions *Sessions
 	Plex     plexauth.Service
 	Game     *game.Game
+	Privacy  *privacy.Service
 	// Seerr is used for on-demand metadata fetches (e.g. About synopsis).
 	// Optional; nil disables live fetch fallback.
 	Seerr  *seerr.Client
 	AppURL string
 	Log    *slog.Logger
 	Tmpl   *template.Template
+	// RunSync triggers an immediate Seerr sync (admin "sync now"); nil
+	// disables the button's action.
+	RunSync func()
+	// Admin policy (design doc §11).
+	AdminSeerrIDs   []int
+	OptedOutCanPlay bool
 
 	clientID     string
 	pinCreatedAt sync.Map // pinID → time.Time
@@ -91,6 +99,18 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /auth/logout", a.handleLogout)
 	mux.HandleFunc("GET /play", a.requireSession(a.handlePlay))
 	mux.HandleFunc("POST /round", a.requireSession(a.handleRound))
+	mux.HandleFunc("GET /notice", a.requireSession(a.handleNotice))
+	mux.HandleFunc("POST /notice/ack", a.requireSession(a.handleNoticeAck))
+	mux.HandleFunc("POST /notice/optout", a.requireSession(a.handleNoticeOptOut))
+	mux.HandleFunc("GET /settings", a.requireSession(a.handleSettings))
+	mux.HandleFunc("POST /settings", a.requireSession(a.handleSettingsPost))
+	mux.HandleFunc("GET /me/requests", a.requireSession(a.handleMyRequests))
+	mux.HandleFunc("POST /me/requests/hide", a.requireSession(a.handleHideMedia))
+	mux.HandleFunc("POST /me/requests/unhide", a.requireSession(a.handleUnhideMedia))
+	mux.HandleFunc("GET /me/export", a.requireSession(a.handleExport))
+	mux.HandleFunc("POST /me/delete", a.requireSession(a.handleDeleteData))
+	mux.HandleFunc("GET /admin", a.requireSession(a.handleAdmin))
+	mux.HandleFunc("POST /admin", a.requireSession(a.handleAdminPost))
 	mux.HandleFunc("POST /round/{id}/hint", a.requireSession(a.handleHint))
 	mux.HandleFunc("POST /round/{id}/hint/same", a.requireSession(a.handleSameHint))
 	mux.HandleFunc("POST /round/{id}/about", a.requireSession(a.handleAbout))
