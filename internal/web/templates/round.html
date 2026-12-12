@@ -12,10 +12,7 @@
   <p class="meta">Who requested this?</p>
   <div id="options" class="options">
     {{template "option-list" .}}
-    {{if gt (len .Options) 2}}
-      <button class="hint" hx-post="/round/{{.ID}}/hint" hx-target="#options" hx-swap="innerHTML">
-        ✂️ 50/50 hint (worth 40 pts)</button>
-    {{end}}
+    {{template "hint-buttons" .}}
   </div>
 </div>
 
@@ -23,5 +20,16 @@
   {{range .Options}}
     <button class="opt" hx-post="/round/{{$.ID}}/guess" hx-target="#game" hx-swap="outerHTML"
             hx-vals='{"user_id": {{.UserID}}}'>{{.DisplayName}}</button>
+  {{end}}
+{{end}}
+
+{{define "hint-buttons"}}
+  {{if or .ShowFifty .ShowFingerprint}}
+  <p class="hints">
+    {{if .ShowFifty}}<button class="hint" hx-post="/round/{{.RoundID}}/hint"
+      hx-target="#options" hx-swap="innerHTML">✂️ 50/50 (big point cut)</button>{{end}}
+    {{if .ShowFingerprint}}<button class="hint" hx-post="/round/{{.RoundID}}/hint/same"
+      hx-target="#options" hx-swap="innerHTML">🎬 Another title by the same person (small cut)</button>{{end}}
+  </p>
   {{end}}
 {{end}}

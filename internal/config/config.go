@@ -25,6 +25,7 @@ type Config struct {
 	OptedOutCanPlay bool
 	MinDecoys       int
 	RoundOptions    int // options per round (answer + decoys); default 6
+	GuessesPerRound int // attempts before the answer is revealed; default 3
 }
 
 // Load reads configuration from the process environment and validates it.
@@ -127,6 +128,16 @@ func load(getenv func(string) string) (Config, error) {
 			errs = append(errs, fmt.Sprintf("ROUND_OPTIONS %q is not an integer >= 4", v))
 		} else {
 			c.RoundOptions = n
+		}
+	}
+
+	c.GuessesPerRound = 3
+	if v := strings.TrimSpace(getenv("GUESSES_PER_ROUND")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			errs = append(errs, fmt.Sprintf("GUESSES_PER_ROUND %q is not an integer >= 1", v))
+		} else {
+			c.GuessesPerRound = n
 		}
 	}
 

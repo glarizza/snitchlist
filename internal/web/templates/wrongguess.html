@@ -1,0 +1,12 @@
+<div id="game" class="card">
+  <h3 class="wrong">❌ Not quite.</h3>
+  <p class="meta">{{.AttemptsLeft}} guess{{if gt .AttemptsLeft 1}}es{{end}} left — try again!
+    (fewer points if you get it)</p>
+  <div id="options" class="options">
+    {{range .Options}}
+      <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"
+              hx-vals='{"user_id": {{.UserID}}}'>{{.DisplayName}}</button>
+    {{end}}
+    {{template "hint-buttons" .}}
+  </div>
+</div>

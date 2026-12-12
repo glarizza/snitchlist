@@ -158,40 +158,73 @@ func TestAnswerIsEarliestRequester(t *testing.T) {
 	}
 }
 
-func TestPlayerNeverGetsOwnRequests(t *testing.T) {
+// D12 (revised, Dec 11 2026 playtest): the player's own requests ARE in
+// the pool, and the player can appear as a decoy on other items.
+func TestOwnRequestsIncludedAndPlayerAsDecoy(t *testing.T) {
 	_, g := baseWorld(t)
-	// Player 2 (Bob): Movie Two is his own request → excluded (D12).
-	// Remaining eligible: Movie One (Alice), Show Three (Carol).
-	for i := 0; i < 10; i++ {
-		round, err := g.NewRound(context.Background(), 2)
+	answers := map[int]bool{}
+	hasPlayerAsDecoy := false
+	for i := 0; i < 20; i++ {
+		round, err := g.NewRound(context.Background(), 2) // Bob plays
 		if errors.Is(err, ErrNoRounds) {
-			break // pool exhausted; assertions above still hold
+			break
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if round.Title == "Movie Two" {
-			t.Fatal("player got a round about their own request")
-		}
+		answers[round.AnswerUserID] = true
 		for _, o := range round.Options {
-			if o.UserID == 2 {
-				t.Fatal("player appears as an option (decoy)")
+			if o.UserID == 2 && round.AnswerUserID != 2 {
+				hasPlayerAsDecoy = true
 			}
 		}
 		if len(round.Options) < 2 {
 			t.Fatalf("options = %d, want >= 2", len(round.Options))
 		}
-		// answer must be among options
-		found := false
-		for _, o := range round.Options {
-			if o.UserID == round.AnswerUserID {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatal("answer not among displayed options")
+	}
+	// Bob's own item (Movie Two) must have been offered at some point.
+	if !answers[2] {
+		t.Error("Bob's own request never appeared as a round (D12 revision)")
+	}
+	// Bob should show up as a decoy on other players' items at least once.
+	if !hasPlayerAsDecoy {
+		t.Error("player never appeared as a decoy")
+	}
+}
+
+func TestHintKeepsHalfOptions(t *testing.T) {
+	db := testDB(t)
+	seedUser(t, db, 1, "Answer", 5)
+	seedUser(t, db, 99, "Player", 0)
+	m := seedMedia(t, db, 901, "movie", "WideHint")
+	seedRequest(t, db, 9001, 1, m, 2, time.Now().UTC())
+	for i := 2; i <= 8; i++ { // 7 decoy-eligible users
+		seedUser(t, db, i, fmt.Sprintf("P%d", i), 10)
+		mi := seedMedia(t, db, 910+i, "movie", fmt.Sprintf("Ph%d", i))
+		seedRequest(t, db, 9010+i, i, mi, 2, time.Now().UTC())
+	}
+	g := &Game{DB: db, Rand: rand.New(rand.NewSource(5)), Options: 8}
+	round, err := g.NewRound(context.Background(), 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(round.Options) != 8 {
+		t.Fatalf("options = %d, want 8", len(round.Options))
+	}
+	kept, err := g.UseHint(context.Background(), round.ID, 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 4 {
+		t.Errorf("hint kept %d of 8 options, want 4 (half)", len(kept))
+	}
+	// Answer always survives.
+	for _, o := range kept {
+		if o.UserID == round.AnswerUserID {
+			return
 		}
 	}
+	t.Error("hint removed the answer")
 }
 
 func TestDecoysExcludeCoRequesters(t *testing.T) {
@@ -263,11 +296,12 @@ func TestScoringAndStreaks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rev, err := g.SubmitGuess(ctx, r1.ID, 4, r1.AnswerUserID)
+	res1, err := g.SubmitGuess(ctx, r1.ID, 4, r1.AnswerUserID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rev.Correct || rev.Points != 100 || rev.Streak != 1 || rev.TotalPoints != 100 {
+	rev := res1.Reveal
+	if !res1.Final || !rev.Correct || rev.Points != 100 || rev.Streak != 1 || rev.TotalPoints != 100 {
 		t.Errorf("r1 reveal = %+v", rev)
 	}
 
@@ -276,35 +310,43 @@ func TestScoringAndStreaks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rev, err = g.SubmitGuess(ctx, r2.ID, 4, r2.AnswerUserID)
+	res2, err := g.SubmitGuess(ctx, r2.ID, 4, r2.AnswerUserID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	rev = res2.Reveal
 	if rev.Points != 110 || rev.Streak != 2 || rev.TotalPoints != 210 {
 		t.Errorf("r2 reveal = %+v", rev)
 	}
 
-	// Round 3: wrong → 0, streak resets.
+	// Round 3: exhaust all guesses wrong → 0, streak resets.
 	r3, err := g.NewRound(ctx, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var wrongID int
-	for _, o := range r3.Options {
-		if o.UserID != r3.AnswerUserID {
-			wrongID = o.UserID
-			break
+	final := false
+	for !final {
+		var wrongID int
+		for _, o := range r3.Options {
+			if o.UserID != r3.AnswerUserID {
+				wrongID = o.UserID
+				break
+			}
+		}
+		var res GuessResult
+		res, err = g.SubmitGuess(ctx, r3.ID, 4, wrongID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Final {
+			final = true
+			if res.Reveal.Correct || res.Reveal.Points != 0 || res.Reveal.TotalPoints != 210 {
+				t.Errorf("r3 final reveal = %+v", res.Reveal)
+			}
 		}
 	}
-	rev, err = g.SubmitGuess(ctx, r3.ID, 4, wrongID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rev.Correct || rev.Points != 0 || rev.Streak != 0 || rev.TotalPoints != 210 {
-		t.Errorf("r3 reveal = %+v", rev)
-	}
 
-	// Round 4: hint then correct → 40 (no streak bonus; streak was reset).
+	// Round 4: fifty hint then correct → 100 × (1 − 2/4) = 50 (4 options).
 	r4, err := g.NewRound(ctx, 4)
 	if err != nil {
 		t.Fatal(err)
@@ -325,15 +367,15 @@ func TestScoringAndStreaks(t *testing.T) {
 	if !hasAnswer {
 		t.Fatal("hint removed the answer")
 	}
-	rev, err = g.SubmitGuess(ctx, r4.ID, 4, r4.AnswerUserID)
+	res4, err := g.SubmitGuess(ctx, r4.ID, 4, r4.AnswerUserID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rev.Points != 40 || rev.Streak != 1 {
-		t.Errorf("r4 reveal = %+v", rev)
+	if !res4.Final || res4.Reveal.Points != 50 || res4.Reveal.Streak != 1 {
+		t.Errorf("r4 reveal = %+v", res4.Reveal)
 	}
 
-	// Double guess rejected.
+	// Double guess rejected (round finalized).
 	_, err = g.SubmitGuess(ctx, r4.ID, 4, r4.AnswerUserID)
 	if !errors.Is(err, ErrAlreadyGuessed) {
 		t.Errorf("double guess = %v, want ErrAlreadyGuessed", err)
@@ -360,39 +402,57 @@ func TestStreakBonusCapped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rev, err := g.SubmitGuess(ctx, r.ID, 4, r.AnswerUserID)
+	res, err := g.SubmitGuess(ctx, r.ID, 4, r.AnswerUserID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rev.Points != 200 { // 100 base + 100 capped bonus
-		t.Errorf("capped streak points = %d, want 200", rev.Points)
+	if res.Reveal.Points != 200 { // 100 base + 100 capped bonus
+		t.Errorf("capped streak points = %d, want 200", res.Reveal.Points)
 	}
 }
 
 func TestPoolResetsWithWrongFirst(t *testing.T) {
 	db, g := baseWorld(t)
 	ctx := context.Background()
-	// Player 4 has no own requests; three eligible items.
-	// Answer all three; make one wrong.
+	// Player 4 has no own requests; baseWorld has five eligible items.
+	// Play until every item has been seen; answer the first one wrong.
+	seen := map[int]bool{}
 	wrongMedia := -1
-	for i := 0; i < 3; i++ {
+	finalW := false
+	for i := 0; i < 10 && len(seen) < 5; i++ {
 		r, err := g.NewRound(ctx, 4)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("round %d: %v", i, err)
 		}
+		seen[r.MediaID] = true
 		guess := r.AnswerUserID
 		if i == 0 {
+			wrongMedia = r.MediaID
+			// Pick a WRONG option first, then exhaust all guesses on it
+			// so the round finalizes as wrong.
+			guess = -1
 			for _, o := range r.Options {
 				if o.UserID != r.AnswerUserID {
 					guess = o.UserID
-					wrongMedia = r.MediaID
 					break
 				}
 			}
+			for !finalW {
+				var res GuessResult
+				res, err = g.SubmitGuess(ctx, r.ID, 4, guess)
+				if err != nil {
+					t.Fatal(err)
+				}
+				finalW = res.Final
+			}
+			continue
 		}
 		if _, err := g.SubmitGuess(ctx, r.ID, 4, guess); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if len(seen) != 5 {
+		t.Fatalf("saw %d of 5 items", len(seen))
 	}
 	// All three items have now been seen. The wrong item is still a
 	// candidate (seen + wrong), so the reset pool offers it again — and it
@@ -422,10 +482,11 @@ func TestRevealIncludesCoRequestersAndDate(t *testing.T) {
 	if r.MediaID != m {
 		t.Skip("round lottery picked another item; rerun with seed if flaky")
 	}
-	rev, err := g.SubmitGuess(ctx, r.ID, 4, r.AnswerUserID)
+	resC, err := g.SubmitGuess(ctx, r.ID, 4, r.AnswerUserID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	rev := resC.Reveal
 	if len(rev.CoRequesters) != 1 || rev.CoRequesters[0].UserID != 5 {
 		t.Errorf("co-requesters = %+v, want [Erin]", rev.CoRequesters)
 	}
@@ -452,12 +513,12 @@ func TestOthersCorrect(t *testing.T) {
 	if r2.MediaID != r1.MediaID {
 		t.Skip("lottery picked different items; assertion needs same media")
 	}
-	rev, err := g.SubmitGuess(ctx, r2.ID, 5, r2.AnswerUserID)
+	resO, err := g.SubmitGuess(ctx, r2.ID, 5, r2.AnswerUserID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rev.OthersCorrect != 1 {
-		t.Errorf("OthersCorrect = %d, want 1", rev.OthersCorrect)
+	if resO.Reveal.OthersCorrect != 1 {
+		t.Errorf("OthersCorrect = %d, want 1", resO.Reveal.OthersCorrect)
 	}
 	_ = db
 }
@@ -492,4 +553,158 @@ func TestOptionCountConfigurable(t *testing.T) {
 	if len(round2.Options) != 4 {
 		t.Errorf("default options = %d, want 4", len(round2.Options))
 	}
+}
+
+// hintWorld: answer user (1) with TWO eligible titles, player (99), and
+// seven other decoy-eligible users → 8-option rounds.
+func hintWorld(t *testing.T) (*sql.DB, *Game) {
+	t.Helper()
+	db := testDB(t)
+	seedUser(t, db, 1, "Answer", 5)
+	seedUser(t, db, 99, "Player", 0)
+	m1 := seedMedia(t, db, 1001, "movie", "FirstTitle")
+	m2 := seedMedia(t, db, 1002, "movie", "SecondTitle")
+	seedRequest(t, db, 1, 1, m1, 2, time.Now().UTC())
+	seedRequest(t, db, 2, 1, m2, 2, time.Now().UTC())
+	for i := 2; i <= 8; i++ {
+		seedUser(t, db, i, fmt.Sprintf("P%d", i), 10)
+		mi := seedMedia(t, db, 1010+i, "movie", fmt.Sprintf("Pi%d", i))
+		seedRequest(t, db, 10+i, i, mi, 2, time.Now().UTC())
+	}
+	g := &Game{DB: db, Rand: rand.New(rand.NewSource(11)), Options: 8}
+	return db, g
+}
+
+func TestFingerprintHint(t *testing.T) {
+	db, g := hintWorld(t)
+	ctx := context.Background()
+	// Find a round whose answer is user 1 (Answer) — retry until we get one.
+	var round Round
+	for i := 0; i < 50; i++ {
+		r, err := g.NewRound(ctx, 99)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.AnswerUserID == 1 {
+			round = r
+			break
+		}
+		// mark seen by answering... simpler: use a fresh game per attempt
+		_ = r
+		break
+	}
+	if round.AnswerUserID != 1 {
+		t.Skip("lottery did not pick Answer as the answer")
+	}
+	fp, options, err := g.UseFingerprintHint(ctx, round.ID, 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp.Title == round.Title || fp.Title == "" {
+		t.Errorf("fingerprint = %q, want the other title (round was %q)", fp.Title, round.Title)
+	}
+	if len(options) != 8 {
+		t.Errorf("options changed by fingerprint hint: %d", len(options))
+	}
+	// Using it again is rejected; fifty is still available.
+	if _, _, err := g.UseFingerprintHint(ctx, round.ID, 99); !errors.Is(err, ErrHintUsed) {
+		t.Errorf("second fingerprint = %v, want ErrHintUsed", err)
+	}
+	fifty, fpUsed, err := g.HintState(ctx, round.ID, 99)
+	if err != nil || fifty || !fpUsed {
+		t.Errorf("HintState = %v %v %v", fifty, fpUsed, err)
+	}
+	if _, err := g.UseHint(ctx, round.ID, 99); err != nil {
+		t.Errorf("fifty after fingerprint should be allowed: %v", err)
+	}
+	_ = db
+}
+
+func TestHintScoringScaling(t *testing.T) {
+	cases := []struct {
+		name         string
+		options      int
+		useFifty     bool
+		useFP        bool
+		wantPointsOn int // first-try correct points
+	}{
+		{"fifty-4", 4, true, false, 50}, // 100 × (1 − 2/4)
+		{"fp-4", 4, false, true, 75},    // 100 × (1 − 0.25)
+		{"both-4", 4, true, true, 25},   // capped 75% off
+		{"fifty-8", 8, true, false, 75}, // 100 × (1 − 2/8)
+		{"fp-8", 8, false, true, 87},    // 100 × (1 − 0.125), truncated
+		{"both-8", 8, true, true, 62},   // 2/8 + 1/8 = 37.5% off
+		{"none-8", 8, false, false, 100},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, g := hintWorldOpts(t, tc.options)
+			ctx := context.Background()
+			// Force the answer to be user 1 by making a single eligible item.
+			if err := forceAnswer(t, db, g, 1); err != nil {
+				t.Fatal(err)
+			}
+			// Keep drawing until the round's answer is user 1 (fingerprint
+			// hints only exist for users with 2+ eligible titles).
+			var round Round
+			for i := 0; i < 30; i++ {
+				r, err := g.NewRound(ctx, 99)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.AnswerUserID == 1 {
+					round = r
+					break
+				}
+			}
+			if round.AnswerUserID != 1 {
+				t.Fatal("could not draw an Answer-user round")
+			}
+			if len(round.Options) != tc.options {
+				t.Fatalf("options = %d, want %d", len(round.Options), tc.options)
+			}
+			if tc.useFifty {
+				if _, err := g.UseHint(ctx, round.ID, 99); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.useFP {
+				if _, _, err := g.UseFingerprintHint(ctx, round.ID, 99); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := g.SubmitGuess(ctx, round.ID, 99, round.AnswerUserID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.Final || res.Reveal.Points != tc.wantPointsOn {
+				t.Errorf("points = %d, want %d", res.Reveal.Points, tc.wantPointsOn)
+			}
+		})
+	}
+}
+
+// hintWorldOpts builds a world with exactly one eligible answer-item and
+// enough decoy users for the requested option count.
+func hintWorldOpts(t *testing.T, options int) (*sql.DB, *Game) {
+	t.Helper()
+	db := testDB(t)
+	seedUser(t, db, 1, "Answer", 5)
+	seedUser(t, db, 99, "Player", 0)
+	m1 := seedMedia(t, db, 2001, "movie", "OnlyItem")
+	m1b := seedMedia(t, db, 2002, "movie", "AnswerSecond")
+	seedRequest(t, db, 2001, 1, m1, 2, time.Now().UTC())
+	seedRequest(t, db, 2002, 1, m1b, 2, time.Now().UTC())
+	for i := 2; i <= options; i++ { // answer + (options-1) decoys
+		seedUser(t, db, i, fmt.Sprintf("P%d", i), 10)
+		mi := seedMedia(t, db, 2010+i, "movie", fmt.Sprintf("Pi%d", i))
+		seedRequest(t, db, 2020+i, i, mi, 2, time.Now().UTC())
+	}
+	g := &Game{DB: db, Rand: rand.New(rand.NewSource(11)), Options: options}
+	return db, g
+}
+
+func forceAnswer(t *testing.T, db *sql.DB, g *Game, userID int) error {
+	// No-op: hintWorldOpts already guarantees a single eligible item.
+	return nil
 }

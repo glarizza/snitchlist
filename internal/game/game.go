@@ -26,6 +26,13 @@ var ErrRoundNotFound = errors.New("round not found")
 // ErrTooFewOptions means too few decoys were available to build a round.
 var ErrTooFewOptions = errors.New("not enough decoys available")
 
+// ErrHintUsed means this round already had a hint applied (one per round).
+var ErrHintUsed = errors.New("hint already used")
+
+// ErrNoFingerprint means the answer user has no other eligible title to
+// show as a fingerprint hint (the hint is not consumed).
+var ErrNoFingerprint = errors.New("no fingerprint available")
+
 // Option is one tappable choice shown to the player.
 type Option struct {
 	UserID      int    `json:"user_id"`
@@ -63,6 +70,15 @@ type Reveal struct {
 	PosterPath    string
 }
 
+// GuessResult is what one guess submission produces. A non-final result is
+// a wrong guess with attempts remaining: the answer is NOT revealed.
+type GuessResult struct {
+	Final        bool
+	Reveal       Reveal
+	Remaining    []Option // options still available (wrong guesses ruled out)
+	AttemptsLeft int
+}
+
 // Game runs rounds against the SQLite store.
 type Game struct {
 	DB   *sql.DB
@@ -71,6 +87,17 @@ type Game struct {
 	// Options is the number of options per round (answer + decoys).
 	// Zero means the default of 4.
 	Options int
+	// GuessesPerRound is how many attempts a player gets before the answer
+	// is revealed. Zero means the default of 3 (playtest decision, 2026-12-11).
+	GuessesPerRound int
+}
+
+// maxGuesses returns the configured attempt count (default 3).
+func (g *Game) maxGuesses() int {
+	if g.GuessesPerRound >= 1 {
+		return g.GuessesPerRound
+	}
+	return 3
 }
 
 func (g *Game) optionCount() int {
@@ -107,19 +134,20 @@ type candidate struct {
 // NewRound picks an eligible item the player hasn't seen yet; once every
 // eligible item has been seen, the pool resets with wrong answers first
 // (design doc §6.1).
+//
+// D12 (revised after the Dec 11 2026 playtest): the player's own requests
+// are NOT excluded — doubting yourself on a popular show is part of the fun,
+// and the player may also appear as a decoy (pickDecoys). Rounds where the
+// player is the answer are "free points", accepted by the owner as the tradeoff.
 func (g *Game) NewRound(ctx context.Context, playerID int) (Round, error) {
-	// Candidates: not the player's own requests (D12); either unseen or
-	// previously answered wrong. Unseen sort first; RANDOM() breaks ties.
+	// Candidates: either unseen or previously answered wrong. Unseen sort
+	// first; RANDOM() breaks ties.
 	const candidates = `
 		SELECT em.media_id, em.title, COALESCE(em.year,0), em.media_type,
 		       COALESCE(em.poster_path,''), em.answer_user_id, em.first_requested_at
 		FROM eligible_media em
-		WHERE NOT EXISTS (
-		        SELECT 1 FROM requests own
-		        WHERE own.media_id = em.media_id AND own.deleted = 0
-		          AND own.requested_by = ?
-		      )
-		  AND (
+		WHERE
+		  (
 		        NOT EXISTS (
 		          SELECT 1 FROM rounds r
 		          WHERE r.player_id = ? AND r.media_id = em.media_id AND r.mode = 'classic'
@@ -138,7 +166,7 @@ func (g *Game) NewRound(ctx context.Context, playerID int) (Round, error) {
 		  RANDOM()
 		LIMIT 12`
 
-	rows, err := g.DB.QueryContext(ctx, candidates, playerID, playerID, playerID, playerID)
+	rows, err := g.DB.QueryContext(ctx, candidates, playerID, playerID, playerID)
 	if err != nil {
 		return Round{}, err
 	}
@@ -218,14 +246,15 @@ func (g *Game) buildRound(ctx context.Context, playerID int, c candidate) (Round
 }
 
 // pickDecoys returns weighted-random decoys (design doc §6.4): eligible
-// users who aren't the answer, aren't co-requesters of this item, and
-// aren't the player. Weighted by Seerr request_count.
+// users who aren't the answer and aren't co-requesters of this item. The
+// player may appear (D12 revised, Dec 11 2026 playtest). Weighted by Seerr
+// request_count.
 func (g *Game) pickDecoys(ctx context.Context, playerID, mediaID, answerUserID int) ([]Option, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT u.id, u.display_name, COALESCE(u.avatar_url,''), u.request_count
 		FROM users u
 		WHERE u.deleted = 0 AND u.opted_out = 0
-		  AND u.id <> ? AND u.id <> ?
+		  AND u.id <> ?
 		  AND u.request_count > 0
 		  AND EXISTS (
 		        SELECT 1 FROM eligible_media em2
@@ -235,7 +264,7 @@ func (g *Game) pickDecoys(ctx context.Context, playerID, mediaID, answerUserID i
 		        SELECT 1 FROM requests co
 		        WHERE co.media_id = ? AND co.deleted = 0 AND co.requested_by = u.id
 		  )`,
-		playerID, answerUserID, mediaID)
+		answerUserID, mediaID)
 	if err != nil {
 		return nil, err
 	}
@@ -301,27 +330,50 @@ func (g *Game) pickDecoys(ctx context.Context, playerID, mediaID, answerUserID i
 	return out, nil
 }
 
-// UseHint applies the 50/50 hint: keeps the answer plus one decoy, marks
-// the round, and returns the reduced option list.
+// Fingerprint is the "another title by the same person" hint content.
+type Fingerprint struct {
+	Title      string
+	Year       int
+	MediaType  string
+	PosterPath string
+}
+
+// UseHint applies the 50/50 hint: keeps roughly half the options and marks
+// the round. High-value hint — big point discount. The fingerprint hint can
+// still be used afterwards (both are allowed in one round); using fifty
+// twice is rejected.
 func (g *Game) UseHint(ctx context.Context, roundID, playerID int) ([]Option, error) {
 	var optsJSON string
-	var answerUserID int
+	var answerUserID, hintFifty int
 	err := g.DB.QueryRowContext(ctx,
-		`SELECT options, answer_user_id FROM rounds WHERE id = ? AND player_id = ?`,
-		roundID, playerID).Scan(&optsJSON, &answerUserID)
+		`SELECT options, answer_user_id, hint_fifty FROM rounds WHERE id = ? AND player_id = ?`,
+		roundID, playerID).Scan(&optsJSON, &answerUserID, &hintFifty)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrRoundNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	if hintFifty == 1 {
+		return nil, ErrHintUsed
+	}
 	var ids []int
 	if err := json.Unmarshal([]byte(optsJSON), &ids); err != nil {
 		return nil, err
 	}
 	if _, err := g.DB.ExecContext(ctx,
-		`UPDATE rounds SET hint_used = 1 WHERE id = ? AND player_id = ?`, roundID, playerID); err != nil {
+		`UPDATE rounds SET hint_used = 1, hint_fifty = 1 WHERE id = ? AND player_id = ?`,
+		roundID, playerID); err != nil {
 		return nil, err
+	}
+	// Leave roughly half the options (playtest fix, Dec 11 2026): 6 options →
+	// 3 left, 8 → 4, 4 → 2. The answer is always kept.
+	keepCount := (len(ids) + 1) / 2
+	if keepCount < 2 {
+		keepCount = 2
+	}
+	if keepCount > len(ids) {
+		keepCount = len(ids)
 	}
 	other := make([]int, 0, len(ids)-1)
 	for _, id := range ids {
@@ -330,8 +382,8 @@ func (g *Game) UseHint(ctx context.Context, roundID, playerID int) ([]Option, er
 		}
 	}
 	g.rand().Shuffle(len(other), func(i, j int) { other[i], other[j] = other[j], other[i] })
-	if len(other) > 1 {
-		other = other[:1]
+	if len(other) > keepCount-1 {
+		other = other[:keepCount-1]
 	}
 	keep := append([]int{answerUserID}, other...)
 	g.rand().Shuffle(len(keep), func(i, j int) { keep[i], keep[j] = keep[j], keep[i] })
@@ -368,64 +420,217 @@ func (g *Game) UseHint(ctx context.Context, roundID, playerID int) ([]Option, er
 	return out, nil
 }
 
-// SubmitGuess scores and persists a guess. A second guess for the same
-// round is rejected (design doc §9).
-func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessUserID int) (Reveal, error) {
-	var (
-		mediaID, answerUserID int
-		guessed               sql.NullInt64
-		hintUsed              int
-	)
+// UseFingerprintHint shows another eligible title requested by the answer
+// user (playtest decision, 2026-12-11). Options are unchanged; low-value
+// hint — small point discount. Can be combined with fifty in one round;
+// using it twice is rejected.
+func (g *Game) UseFingerprintHint(ctx context.Context, roundID, playerID int) (Fingerprint, []Option, error) {
+	var answerUserID, mediaID, hintFP int
+	var optsJSON string
 	err := g.DB.QueryRowContext(ctx,
-		`SELECT media_id, answer_user_id, guessed_user_id, hint_used
-		 FROM rounds WHERE id = ? AND player_id = ?`, roundID, playerID).
-		Scan(&mediaID, &answerUserID, &guessed, &hintUsed)
+		`SELECT answer_user_id, media_id, options, hint_fingerprint FROM rounds WHERE id = ? AND player_id = ?`,
+		roundID, playerID).Scan(&answerUserID, &mediaID, &optsJSON, &hintFP)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Reveal{}, ErrRoundNotFound
+		return Fingerprint{}, nil, ErrRoundNotFound
 	}
 	if err != nil {
-		return Reveal{}, err
+		return Fingerprint{}, nil, err
+	}
+	if hintFP == 1 {
+		return Fingerprint{}, nil, ErrHintUsed
+	}
+
+	var fp Fingerprint
+	err = g.DB.QueryRowContext(ctx, `
+		SELECT m.title, COALESCE(m.year,0), m.media_type, COALESCE(m.poster_path,'')
+		FROM eligible_media em
+		JOIN media m ON m.id = em.media_id
+		WHERE em.answer_user_id = ? AND em.media_id <> ?
+		ORDER BY RANDOM() LIMIT 1`, answerUserID, mediaID).
+		Scan(&fp.Title, &fp.Year, &fp.MediaType, &fp.PosterPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Fingerprint{}, nil, ErrNoFingerprint // hint not consumed
+	}
+	if err != nil {
+		return Fingerprint{}, nil, err
+	}
+	if _, err := g.DB.ExecContext(ctx,
+		`UPDATE rounds SET hint_used = 1, hint_fingerprint = 1 WHERE id = ? AND player_id = ?`,
+		roundID, playerID); err != nil {
+		return Fingerprint{}, nil, err
+	}
+	var ids []int
+	_ = json.Unmarshal([]byte(optsJSON), &ids)
+	options, err := g.optionsByID(ctx, ids)
+	if err != nil {
+		return Fingerprint{}, nil, err
+	}
+	return fp, options, nil
+}
+
+// SubmitGuess scores one guess. The answer is revealed only on a correct
+// guess or when attempts are exhausted; wrong guesses with attempts left
+// return Final=false with the remaining options (playtest decision,
+// 2026-12-11: "3 total guesses"). A finalized round rejects further guesses.
+//
+// Scoring (design doc §6.5, revised 2026-12-11):
+//   - base by attempt: 100 / 60 / 30
+//   - hints stack: fifty discounts (1 − 2/N), fingerprint half that;
+//     combined discount capped at 75% (both hints ≈ 25% of base points).
+//     N = round option count; skipped when N ≤ 2 (already near coin flip).
+//   - streak bonus (+10 per consecutive, capped 100) only for FIRST-TRY
+//     correct answers.
+func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessUserID int) (GuessResult, error) {
+	var (
+		mediaID, answerUserID, attempts int
+		guessed                         sql.NullInt64
+		hintFifty, hintFP               int
+		optsJSON                        string
+		wrongJSON                       sql.NullString
+	)
+	err := g.DB.QueryRowContext(ctx,
+		`SELECT media_id, answer_user_id, guessed_user_id, hint_fifty, hint_fingerprint, attempts, options, wrong_guesses
+		 FROM rounds WHERE id = ? AND player_id = ?`, roundID, playerID).
+		Scan(&mediaID, &answerUserID, &guessed, &hintFifty, &hintFP, &attempts, &optsJSON, &wrongJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return GuessResult{}, ErrRoundNotFound
+	}
+	if err != nil {
+		return GuessResult{}, err
 	}
 	if guessed.Valid {
-		return Reveal{}, ErrAlreadyGuessed
+		return GuessResult{}, ErrAlreadyGuessed
 	}
 
+	var optionIDs []int
+	_ = json.Unmarshal([]byte(optsJSON), &optionIDs)
+	var wrong []int
+	if wrongJSON.Valid && wrongJSON.String != "" {
+		_ = json.Unmarshal([]byte(wrongJSON.String), &wrong)
+	}
+
+	attemptsNew := attempts + 1
 	correct := guessUserID == answerUserID
-	base := 0
+
 	if correct {
-		base = 40
-		if hintUsed == 0 {
-			base = 100
+		base := []int{100, 60, 30}
+		idx := attemptsNew - 1
+		if idx >= len(base) {
+			idx = len(base) - 1
 		}
-	}
-	prevStreak := g.previousStreak(ctx, playerID, roundID)
-	bonus := 0
-	if correct {
-		bonus = prevStreak * 10
-		if bonus > 100 {
-			bonus = 100
+		points := base[idx]
+		if (hintFifty == 1 || hintFP == 1) && len(optionIDs) > 2 {
+			n := float64(len(optionIDs))
+			// Discount = the free-win probability the hint grants:
+			// fifty doubles odds (1/N → 2/N): discount 2/N.
+			// fingerprint half as helpful: discount 1/N.
+			// Stacked and capped at 75%.
+			discount := 0.0
+			if hintFifty == 1 {
+				discount += 2.0 / n
+			}
+			if hintFP == 1 {
+				discount += 1.0 / n
+			}
+			if discount > 0.75 {
+				discount = 0.75
+			}
+			points = int(float64(points) * (1 - discount))
 		}
-	}
-	points := base + bonus
-	streak := 0
-	if correct {
-		streak = prevStreak + 1
+		streak := 0
+		prevStreak := 0
+		if attemptsNew == 1 {
+			// First-try correct grows the streak; retries don't.
+			prevStreak = g.previousStreak(ctx, playerID, roundID)
+			bonus := prevStreak * 10
+			if bonus > 100 {
+				bonus = 100
+			}
+			points += bonus
+			streak = prevStreak + 1
+		}
+		now := g.now().Format(time.RFC3339Nano)
+		if _, err := g.DB.ExecContext(ctx, `
+			UPDATE rounds SET guessed_user_id = ?, correct = 1, points = ?, answered_at = ?, attempts = ?
+			WHERE id = ? AND player_id = ? AND guessed_user_id IS NULL`,
+			guessUserID, points, now, attemptsNew, roundID, playerID); err != nil {
+			return GuessResult{}, err
+		}
+		reveal := Reveal{
+			Correct:     true,
+			Points:      points,
+			Streak:      streak,
+			TotalPoints: g.totalPoints(ctx, playerID),
+		}
+		g.fillRevealMedia(ctx, &reveal, mediaID)
+		reveal.Answer, _ = g.userOption(ctx, answerUserID)
+		reveal.CoRequesters = g.coRequesters(ctx, mediaID, answerUserID)
+		var others int
+		_ = g.DB.QueryRowContext(ctx, `
+			SELECT count(DISTINCT player_id) FROM rounds
+			WHERE media_id = ? AND correct = 1 AND player_id <> ?`, mediaID, playerID).Scan(&others)
+		reveal.OthersCorrect = others
+		return GuessResult{Final: true, Reveal: reveal}, nil
 	}
 
-	now := g.now().Format(time.RFC3339Nano)
-	if _, err := g.DB.ExecContext(ctx, `
-		UPDATE rounds SET guessed_user_id = ?, correct = ?, points = ?, answered_at = ?
-		WHERE id = ? AND player_id = ? AND guessed_user_id IS NULL`,
-		guessUserID, boolToInt(correct), points, now, roundID, playerID); err != nil {
-		return Reveal{}, err
+	// Wrong guess.
+	wrong = append(wrong, guessUserID)
+	wrongJSONBytes, _ := json.Marshal(wrong)
+	if attemptsNew >= g.maxGuesses() {
+		// Exhausted: finalize as wrong and reveal.
+		now := g.now().Format(time.RFC3339Nano)
+		if _, err := g.DB.ExecContext(ctx, `
+			UPDATE rounds SET guessed_user_id = ?, correct = 0, points = 0, answered_at = ?,
+			       attempts = ?, wrong_guesses = ?
+			WHERE id = ? AND player_id = ? AND guessed_user_id IS NULL`,
+			guessUserID, now, attemptsNew, string(wrongJSONBytes), roundID, playerID); err != nil {
+			return GuessResult{}, err
+		}
+		reveal := Reveal{
+			Correct:     false,
+			Points:      0,
+			TotalPoints: g.totalPoints(ctx, playerID),
+		}
+		g.fillRevealMedia(ctx, &reveal, mediaID)
+		reveal.Answer, _ = g.userOption(ctx, answerUserID)
+		reveal.CoRequesters = g.coRequesters(ctx, mediaID, answerUserID)
+		var others int
+		_ = g.DB.QueryRowContext(ctx, `
+			SELECT count(DISTINCT player_id) FROM rounds
+			WHERE media_id = ? AND correct = 1 AND player_id <> ?`, mediaID, playerID).Scan(&others)
+		reveal.OthersCorrect = others
+		return GuessResult{Final: true, Reveal: reveal}, nil
 	}
 
-	reveal := Reveal{
-		Correct:     correct,
-		Points:      points,
-		Streak:      streak,
-		TotalPoints: g.totalPoints(ctx, playerID),
+	// Wrong with attempts left: no reveal; return remaining options.
+	if _, err := g.DB.ExecContext(ctx,
+		`UPDATE rounds SET attempts = ?, wrong_guesses = ? WHERE id = ? AND player_id = ?`,
+		attemptsNew, string(wrongJSONBytes), roundID, playerID); err != nil {
+		return GuessResult{}, err
 	}
+	ruledOut := map[int]bool{}
+	for _, id := range wrong {
+		ruledOut[id] = true
+	}
+	keep := make([]int, 0, len(optionIDs))
+	for _, id := range optionIDs {
+		if !ruledOut[id] {
+			keep = append(keep, id)
+		}
+	}
+	remaining, err := g.optionsByID(ctx, keep)
+	if err != nil {
+		return GuessResult{}, err
+	}
+	return GuessResult{
+		Final:        false,
+		Remaining:    remaining,
+		AttemptsLeft: g.maxGuesses() - attemptsNew,
+	}, nil
+}
+
+// fillRevealMedia loads the guessed-about item's display fields.
+func (g *Game) fillRevealMedia(ctx context.Context, reveal *Reveal, mediaID int) {
 	var firstRequested, title, mediaType, poster string
 	var year sql.NullInt64
 	_ = g.DB.QueryRowContext(ctx, `SELECT first_requested_at, title,
@@ -437,21 +642,51 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessUserID i
 	}
 	reveal.Title, reveal.MediaType, reveal.PosterPath = title, mediaType, poster
 	reveal.Year = int(year.Int64)
-	reveal.Answer, _ = g.userOption(ctx, answerUserID)
-	reveal.CoRequesters = g.coRequesters(ctx, mediaID, answerUserID)
-	var others int
-	_ = g.DB.QueryRowContext(ctx, `
-		SELECT count(DISTINCT player_id) FROM rounds
-		WHERE media_id = ? AND correct = 1 AND player_id <> ?`, mediaID, playerID).Scan(&others)
-	reveal.OthersCorrect = others
-	return reveal, nil
 }
 
-// previousStreak counts consecutive correct answers immediately before this
-// round (chronological by created_at, id).
+// optionsByID loads display data for user IDs, preserving order.
+func (g *Game) optionsByID(ctx context.Context, ids []int) ([]Option, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	placeholders := ""
+	args := make([]any, 0, len(ids))
+	for i, id := range ids {
+		if i > 0 {
+			placeholders += ","
+		}
+		placeholders += "?"
+		args = append(args, id)
+	}
+	rows, err := g.DB.QueryContext(ctx, fmt.Sprintf(
+		`SELECT id, display_name, COALESCE(avatar_url,'') FROM users WHERE id IN (%s)`, placeholders), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := map[int]Option{}
+	for rows.Next() {
+		var o Option
+		if err := rows.Scan(&o.UserID, &o.DisplayName, &o.AvatarURL); err != nil {
+			return nil, err
+		}
+		byID[o.UserID] = o
+	}
+	out := make([]Option, 0, len(ids))
+	for _, id := range ids {
+		if o, ok := byID[id]; ok {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+// previousStreak counts consecutive FIRST-TRY correct answers immediately
+// before this round. Wrong rounds and retry-correct rounds (attempts > 1)
+// both break the chain.
 func (g *Game) previousStreak(ctx context.Context, playerID, roundID int) int {
 	rows, err := g.DB.QueryContext(ctx, `
-		SELECT correct FROM rounds
+		SELECT correct, attempts FROM rounds
 		WHERE player_id = ? AND guessed_user_id IS NOT NULL AND id < ?
 		ORDER BY created_at DESC, id DESC`, playerID, roundID)
 	if err != nil {
@@ -460,11 +695,11 @@ func (g *Game) previousStreak(ctx context.Context, playerID, roundID int) int {
 	defer rows.Close()
 	streak := 0
 	for rows.Next() {
-		var correct int
-		if err := rows.Scan(&correct); err != nil {
+		var correct, attempts int
+		if err := rows.Scan(&correct, &attempts); err != nil {
 			return streak
 		}
-		if correct == 1 {
+		if correct == 1 && attempts <= 1 {
 			streak++
 		} else {
 			break
@@ -517,4 +752,32 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// HintState reports which hints have been used on a round.
+func (g *Game) HintState(ctx context.Context, roundID, playerID int) (fifty, fingerprint bool, err error) {
+	var f, fp int
+	err = g.DB.QueryRowContext(ctx,
+		`SELECT hint_fifty, hint_fingerprint FROM rounds WHERE id = ? AND player_id = ?`,
+		roundID, playerID).Scan(&f, &fp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, ErrRoundNotFound
+	}
+	return f == 1, fp == 1, err
+}
+
+// RoundOptions loads the display options for a round (no answer marking).
+func (g *Game) RoundOptions(ctx context.Context, roundID int) []Option {
+	var optsJSON string
+	err := g.DB.QueryRowContext(ctx, `SELECT options FROM rounds WHERE id = ?`, roundID).Scan(&optsJSON)
+	if err != nil {
+		return nil
+	}
+	var ids []int
+	_ = json.Unmarshal([]byte(optsJSON), &ids)
+	opts, err := g.optionsByID(ctx, ids)
+	if err != nil {
+		return nil
+	}
+	return opts
 }

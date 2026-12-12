@@ -1,0 +1,14 @@
+{{if .Fingerprint}}
+<div class="fhint">
+  🎬 Another title this person requested:<br>
+  {{if .Fingerprint.PosterPath}}<img class="fposter" src="https://image.tmdb.org/t/p/w185{{.Fingerprint.PosterPath}}" alt="" loading="lazy">{{end}}
+  <strong>{{.Fingerprint.Title}}</strong>{{if .Fingerprint.Year}} ({{.Fingerprint.Year}}){{end}}
+</div>
+{{else}}
+<div class="fhint note">{{.Note}}</div>
+{{end}}
+{{range .Options}}
+  <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"
+          hx-vals='{"user_id": {{.UserID}}}'>{{.DisplayName}}</button>
+{{end}}
+{{template "hint-buttons" .}}

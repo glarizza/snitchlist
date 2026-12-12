@@ -96,7 +96,7 @@ func run() error {
 		return fmt.Errorf("init web app: %w", err)
 	}
 	plexSvc.ClientIdentifier = app.ClientID()
-	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions}
+	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

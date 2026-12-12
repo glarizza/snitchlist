@@ -142,7 +142,7 @@ func TestGuessFlowAndReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wrong guess first.
+	// Wrong guess: NOT revealed — retry fragment with attempts left.
 	var wrongID int
 	for _, o := range round.Options {
 		if o.UserID != round.AnswerUserID {
@@ -155,18 +155,53 @@ func TestGuessFlowAndReveal(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("guess = %d", w.Code)
 	}
-	if !strings.Contains(w.Body.String(), "Not quite") {
-		t.Errorf("wrong-guess reveal missing: %s", w.Body.String())
+	body := w.Body.String()
+	if !strings.Contains(body, "Not quite") || !strings.Contains(body, "guesses left") {
+		t.Errorf("retry fragment missing retry status: %s", body)
 	}
-	if !strings.Contains(w.Body.String(), "Next") {
-		t.Error("reveal missing Next button")
+	if strings.Contains(body, "Next") {
+		t.Error("retry fragment must not offer Next — round isn't final")
+	}
+	// The wrong guess is ruled out of the remaining options.
+	if strings.Contains(body, fmt.Sprintf(`"user_id": %d`, wrongID)) {
+		t.Error("wrong guess still offered")
 	}
 
-	// Double guess rejected.
+	// Exhaust remaining guesses wrong → final reveal with the answer.
+	finalized := false
+	for !finalized {
+		var remaining []int
+		for _, o := range round.Options {
+			if o.UserID != round.AnswerUserID {
+				remaining = append(remaining, o.UserID)
+			}
+		}
+		for _, id := range remaining {
+			w = do(app, http.MethodPost, fmt.Sprintf("/round/%d/guess", round.ID), token,
+				url.Values{"user_id": {strconv.Itoa(id)}})
+			if w.Code == http.StatusOK && strings.Contains(w.Body.String(), "Next") {
+				finalized = true
+				break
+			}
+			if w.Code == http.StatusConflict {
+				break // already finalized
+			}
+		}
+		if !finalized {
+			break
+		}
+	}
+	if !finalized {
+		t.Fatal("round never finalized after exhausting guesses")
+	}
+	if !strings.Contains(w.Body.String(), "Next") {
+		t.Error("final reveal missing Next")
+	}
+	// Further guesses rejected.
 	w = do(app, http.MethodPost, fmt.Sprintf("/round/%d/guess", round.ID), token,
 		url.Values{"user_id": {strconv.Itoa(wrongID)}})
 	if w.Code != http.StatusConflict {
-		t.Errorf("double guess = %d, want 409", w.Code)
+		t.Errorf("post-final guess = %d, want 409", w.Code)
 	}
 
 	// Fresh round, correct guess → 100 points, streak 1.
@@ -179,7 +214,7 @@ func TestGuessFlowAndReveal(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("correct guess = %d", w.Code)
 	}
-	body := w.Body.String()
+	body = w.Body.String()
 	if !strings.Contains(body, "Correct") || !strings.Contains(body, "+100 pts") {
 		t.Errorf("correct reveal = %s", body)
 	}
@@ -214,11 +249,38 @@ func TestHintReducesOptions(t *testing.T) {
 	if n := strings.Count(w.Body.String(), "class=\"opt\""); n != 2 {
 		t.Errorf("hint options = %d, want 2:\n%s", n, w.Body.String())
 	}
-	// Hinted correct guess scores 40.
+	// The fingerprint hint remains available after using fifty.
+	if !strings.Contains(w.Body.String(), "/hint/same") {
+		t.Error("fingerprint hint button missing after fifty")
+	}
+	// Hinted correct guess: 100 × (1 − 2/N) on this round's option count.
+	want := int(float64(100) * (1 - 2.0/float64(len(round.Options))))
 	w = do(app, http.MethodPost, fmt.Sprintf("/round/%d/guess", round.ID), token,
 		url.Values{"user_id": {strconv.Itoa(round.AnswerUserID)}})
-	if !strings.Contains(w.Body.String(), "+40 pts") {
-		t.Errorf("hinted score = %s", w.Body.String())
+	if !strings.Contains(w.Body.String(), fmt.Sprintf("+%d pts", want)) {
+		t.Errorf("hinted score: want +%d, got %s", want, w.Body.String())
+	}
+}
+
+func TestFingerprintHintFragment(t *testing.T) {
+	app, _, playerID, token := gameWorld(t)
+	round, err := app.Game.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodPost, fmt.Sprintf("/round/%d/hint/same", round.ID), token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("fingerprint hint = %d: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	// gameWorld users each have one title, so expect the not-consumed note —
+	// or, if the answer user somehow has two, the fingerprint card.
+	if !strings.Contains(body, "fhint") {
+		t.Errorf("fragment missing fingerprint card/note:\n%s", body)
+	}
+	// Options must still be offered.
+	if strings.Count(body, "class=\"opt\"") == 0 {
+		t.Error("fingerprint fragment missing options")
 	}
 }
 

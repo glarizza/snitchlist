@@ -88,6 +88,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /play", a.requireSession(a.handlePlay))
 	mux.HandleFunc("POST /round", a.requireSession(a.handleRound))
 	mux.HandleFunc("POST /round/{id}/hint", a.requireSession(a.handleHint))
+	mux.HandleFunc("POST /round/{id}/hint/same", a.requireSession(a.handleSameHint))
 	mux.HandleFunc("POST /round/{id}/guess", a.requireSession(a.handleGuess))
 	staticSub, err := fs.Sub(staticFS, "static")
 	if err != nil {

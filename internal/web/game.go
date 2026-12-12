@@ -49,7 +49,9 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 	a.Log.Debug("round created",
 		"user", sess.UserID, "round", round.ID, "media", round.MediaID,
 		"title", round.Title, "options", len(round.Options))
-	a.renderFragment(w, "round.html", roundView{Round: round})
+	a.renderFragment(w, "round.html", roundView{
+		Round: round, RoundID: round.ID, ShowFifty: true, ShowFingerprint: true,
+	})
 }
 
 // roundView is the client-safe projection of a round. It deliberately has
@@ -57,9 +59,23 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 // decoys until the guess is submitted.
 type roundView struct {
 	game.Round
+	RoundID         int
+	ShowFifty       bool
+	ShowFingerprint bool
 }
 
-// handleHint applies the 50/50 hint and returns reduced options.
+// hintView drives the hint/retry fragments.
+type hintView struct {
+	RoundID         int
+	Options         []game.Option
+	Fingerprint     *game.Fingerprint
+	Note            string
+	AttemptsLeft    int
+	ShowFifty       bool
+	ShowFingerprint bool
+}
+
+// handleHint applies the 50/50 hint (high-value) and returns reduced options.
 func (a *App) handleHint(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
 	roundID, err := strconv.Atoi(r.PathValue("id"))
@@ -73,17 +89,81 @@ func (a *App) handleHint(w http.ResponseWriter, r *http.Request) {
 	}
 	options, err := a.Game.UseHint(r.Context(), roundID, sess.UserID)
 	if err != nil {
-		if errors.Is(err, game.ErrRoundNotFound) {
+		switch {
+		case errors.Is(err, game.ErrRoundNotFound):
 			a.Log.Warn("hint for unknown round", "user", sess.UserID, "round", roundID)
 			http.Error(w, "round not found", http.StatusNotFound)
-			return
+		case errors.Is(err, game.ErrHintUsed):
+			http.Error(w, "already used that hint", http.StatusConflict)
+		default:
+			a.Log.Error("hint", "error", err)
+			http.Error(w, "hint failed", http.StatusInternalServerError)
 		}
-		a.Log.Error("hint", "error", err)
-		http.Error(w, "hint failed", http.StatusInternalServerError)
 		return
 	}
-	a.Log.Debug("hint used", "user", sess.UserID, "round", roundID, "optionsLeft", len(options))
-	a.renderFragment(w, "options.html", map[string]any{"RoundID": roundID, "Options": options})
+	a.Log.Debug("hint used", "user", sess.UserID, "round", roundID, "type", "fifty", "optionsLeft", len(options))
+	_, fp := a.hintState(r, roundID, sess.UserID)
+	a.renderFragment(w, "options.html", hintView{
+		RoundID: roundID, Options: options,
+		ShowFifty: false, ShowFingerprint: !fp,
+	})
+}
+
+// handleSameHint applies the fingerprint hint (low-value): shows another
+// title requested by the answer user.
+func (a *App) handleSameHint(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	roundID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "bad round id", http.StatusBadRequest)
+		return
+	}
+	if !a.guessLimiter.allow(sess.UserID) {
+		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
+		return
+	}
+	view := hintView{RoundID: roundID}
+	fp, options, err := a.Game.UseFingerprintHint(r.Context(), roundID, sess.UserID)
+	switch {
+	case errors.Is(err, game.ErrNoFingerprint):
+		// Hint not consumed; offer the other hint if available.
+		fifty, _ := a.hintState(r, roundID, sess.UserID)
+		view.Options = a.currentOptions(r, roundID)
+		view.Note = "This person has no other eligible title yet — hint not used."
+		view.ShowFifty = !fifty
+		a.renderFragment(w, "fingerprint.html", view)
+		return
+	case err != nil:
+		if errors.Is(err, game.ErrHintUsed) {
+			http.Error(w, "already used that hint", http.StatusConflict)
+		} else if errors.Is(err, game.ErrRoundNotFound) {
+			http.Error(w, "round not found", http.StatusNotFound)
+		} else {
+			a.Log.Error("fingerprint hint", "error", err)
+			http.Error(w, "hint failed", http.StatusInternalServerError)
+		}
+		return
+	}
+	a.Log.Debug("hint used", "user", sess.UserID, "round", roundID, "type", "fingerprint",
+		"fingerprint", fp.Title)
+	fifty, _ := a.hintState(r, roundID, sess.UserID)
+	view.Options = options
+	view.Fingerprint = &fp
+	view.ShowFifty = !fifty
+	a.renderFragment(w, "fingerprint.html", view)
+}
+
+func (a *App) hintState(r *http.Request, roundID, userID int) (fifty, fp bool) {
+	f, p, err := a.Game.HintState(r.Context(), roundID, userID)
+	if err != nil {
+		return false, false
+	}
+	return f, p
+}
+
+func (a *App) currentOptions(r *http.Request, roundID int) []game.Option {
+	// Used only for the no-fingerprint fallback; options come from the round.
+	return a.Game.RoundOptions(r.Context(), roundID)
 }
 
 // handleGuess scores a guess and returns the reveal fragment.
@@ -118,10 +198,23 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if !reveal.Final {
+		// Wrong guess with attempts left: no reveal (playtest decision).
+		a.Log.Debug("wrong guess, retry",
+			"user", sess.UserID, "round", roundID, "attemptsLeft", reveal.AttemptsLeft)
+		fifty, fp := a.hintState(r, roundID, sess.UserID)
+		a.renderFragment(w, "wrongguess.html", hintView{
+			RoundID: roundID, Options: reveal.Remaining,
+			AttemptsLeft:    reveal.AttemptsLeft,
+			ShowFifty:       !fifty && len(reveal.Remaining) > 2,
+			ShowFingerprint: !fp,
+		})
+		return
+	}
 	a.Log.Debug("guess scored",
 		"user", sess.UserID, "round", roundID, "guess", guessID,
-		"correct", reveal.Correct, "points", reveal.Points, "streak", reveal.Streak)
-	a.renderFragment(w, "reveal.html", revealView{Reveal: reveal, RoundID: roundID})
+		"correct", reveal.Reveal.Correct, "points", reveal.Reveal.Points, "streak", reveal.Reveal.Streak)
+	a.renderFragment(w, "reveal.html", revealView{Reveal: reveal.Reveal, RoundID: roundID})
 }
 
 // revealView is the client-safe projection of a reveal.
