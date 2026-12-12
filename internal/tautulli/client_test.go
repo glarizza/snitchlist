@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -82,5 +83,30 @@ func TestHistoryError(t *testing.T) {
 	defer srv.Close()
 	if _, _, err := New(srv.URL, "k").History(context.Background(), 0, 10); err == nil {
 		t.Error("want error on result=error")
+	}
+}
+
+func TestErrorsDoNotLeakAPIKey(t *testing.T) {
+	// Point at a closed port so the request fails with the URL in the error.
+	c := New("http://127.0.0.1:1", "SUPERSECRETKEY")
+	_, _, err := c.History(context.Background(), 0, 10)
+	if err == nil {
+		t.Fatal("want error")
+	}
+	if strings.Contains(err.Error(), "SUPERSECRETKEY") {
+		t.Errorf("error leaks API key: %v", err)
+	}
+	if !strings.Contains(err.Error(), "apikey=%2A%2A%2A") && !strings.Contains(err.Error(), "apikey=***") {
+		t.Errorf("error should redact apikey: %v", err)
+	}
+}
+
+func TestRedactSecrets(t *testing.T) {
+	got := redactSecrets("https://x/api/v2?apikey=abc&cmd=get_history")
+	if strings.Contains(got, "abc") || !strings.Contains(got, "apikey=%2A%2A%2A") {
+		t.Errorf("redact = %s", got)
+	}
+	if !strings.Contains(got, "cmd=get_history") {
+		t.Errorf("redact should keep non-secret params: %s", got)
 	}
 }

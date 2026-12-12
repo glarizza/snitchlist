@@ -5,6 +5,7 @@ package tautulli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,8 +26,36 @@ func New(baseURL, apiKey string) *Client {
 	return &Client{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		APIKey:  apiKey,
-		HTTP:    &http.Client{Timeout: 60 * time.Second},
+		// Short per-request timeout: pages through the CF tunnel should not
+		// hang for minutes (playtest infra note, 2026-12-11). Failed pages
+		// are retried once by the syncer and re-attempted on the next tick.
+		HTTP: &http.Client{Timeout: 20 * time.Second},
 	}
+}
+
+// redactSecrets removes query-parameter secrets from a URL for safe logging.
+func redactSecrets(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "<unparseable-url>"
+	}
+	q := u.Query()
+	for _, k := range []string{"apikey", "token", "X-Plex-Token"} {
+		if q.Has(k) {
+			q.Set(k, "***")
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// scrubError renders an http error without leaking query secrets.
+func scrubError(err error, reqURL *url.URL) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("%s %s: %w", ue.Op, redactSecrets(ue.URL), ue.Err)
+	}
+	return fmt.Errorf("%s %s: %w", http.MethodGet, redactSecrets(reqURL.String()), err)
 }
 
 // HistoryRow is one play event (fields we rely on).
@@ -129,12 +158,12 @@ func (c *Client) get(ctx context.Context, q url.Values, out any) error {
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return err
+		return scrubError(err, req.URL)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
-		return err
+		return scrubError(err, req.URL)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("tautulli: %s", resp.Status)

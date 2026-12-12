@@ -83,7 +83,7 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 	perKey := map[int]*agg{}
 	start := 0
 	for page := 0; page < maxHistoryPages; page++ {
-		rows, total, err := s.Client.History(ctx, start, s.page())
+		rows, total, err := s.historyWithRetry(ctx, start)
 		if err != nil {
 			s.recordError(err)
 			return res, fmt.Errorf("history page %d: %w", page, err)
@@ -184,6 +184,23 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 	s.logger().Info("watch sync complete",
 		"historyRows", res.HistoryRows, "keysMapped", res.KeysMapped, "media", res.MediaUpdated)
 	return res, nil
+}
+
+// historyWithRetry fetches one history page, retrying once after a short
+// backoff (the CF tunnel occasionally drops a page mid-sync; the next tick
+// would otherwise redo everything).
+func (s *Syncer) historyWithRetry(ctx context.Context, start int) ([]tautulli.HistoryRow, int, error) {
+	rows, total, err := s.Client.History(ctx, start, s.page())
+	if err == nil {
+		return rows, total, nil
+	}
+	s.logger().Warn("history page failed; retrying once", "start", start, "error", err)
+	select {
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	case <-time.After(2 * time.Second):
+	}
+	return s.Client.History(ctx, start, s.page())
 }
 
 // mapKey resolves a Plex rating key to a media id, using plex_key_map as a
