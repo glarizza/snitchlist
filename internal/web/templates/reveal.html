@@ -27,6 +27,13 @@
   {{if gt .OthersCorrect 0}}
     <p class="meta">{{.OthersCorrect}} other player{{if gt .OthersCorrect 1}}s{{end}} got this right.</p>
   {{end}}
+  {{if .WatchTracked}}
+    {{if gt .WatchedBy 0}}
+      <p class="meta">📺 Watched by {{.WatchedBy}} {{if eq .WatchedBy 1}}person{{else}}people{{end}}.</p>
+    {{else}}
+      <p class="meta">📺 Never watched — a true hidden gem.</p>
+    {{end}}
+  {{end}}
   <p class="meta">
     +{{.Points}} pts · streak {{.Streak}} · total {{.TotalPoints}}
   </p>

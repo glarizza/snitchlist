@@ -125,3 +125,25 @@ func TestRoundOptions(t *testing.T) {
 		t.Error("ROUND_OPTIONS=3 should be rejected")
 	}
 }
+
+func TestRoundFilter(t *testing.T) {
+	c, err := load(getenvFrom(fullEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RoundFilter != "any" {
+		t.Errorf("RoundFilter default = %q", c.RoundFilter)
+	}
+	for _, ok := range []string{"watched", "unwatched"} {
+		env := fullEnv()
+		env["ROUND_FILTER"] = ok
+		if _, err := load(getenvFrom(env)); err != nil {
+			t.Errorf("ROUND_FILTER=%s rejected: %v", ok, err)
+		}
+	}
+	env := fullEnv()
+	env["ROUND_FILTER"] = "popular"
+	if _, err := load(getenvFrom(env)); err == nil {
+		t.Error("ROUND_FILTER=popular should be rejected")
+	}
+}

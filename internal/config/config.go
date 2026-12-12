@@ -26,6 +26,10 @@ type Config struct {
 	MinDecoys       int
 	RoundOptions    int // options per round (answer + decoys); default 6
 	GuessesPerRound int // attempts before the answer is revealed; default 3
+	// Watch data (optional; design doc §18.2).
+	TautulliURL string
+	TautulliKey string
+	RoundFilter string // any | watched | unwatched (default any)
 }
 
 // Load reads configuration from the process environment and validates it.
@@ -138,6 +142,23 @@ func load(getenv func(string) string) (Config, error) {
 			errs = append(errs, fmt.Sprintf("GUESSES_PER_ROUND %q is not an integer >= 1", v))
 		} else {
 			c.GuessesPerRound = n
+		}
+	}
+
+	c.TautulliURL = strings.TrimSpace(getenv("TAUTULLI_URL"))
+	c.TautulliKey = strings.TrimSpace(getenv("TAUTULLI_API_KEY"))
+	// One without the other is ignored (watch sync just stays off), but a
+	// half-configured pair is almost certainly a typo — warn via error only
+	// if both are empty-but-present... keep it simple: require nothing here;
+	// watchsync.Configured gates the feature.
+
+	c.RoundFilter = "any"
+	if v := strings.TrimSpace(getenv("ROUND_FILTER")); v != "" {
+		switch v {
+		case "any", "watched", "unwatched":
+			c.RoundFilter = v
+		default:
+			errs = append(errs, fmt.Sprintf("ROUND_FILTER %q must be any|watched|unwatched", v))
 		}
 	}
 

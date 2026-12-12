@@ -21,6 +21,8 @@ import (
 	"github.com/glarizza/seerr-guess-who/internal/seerr"
 	"github.com/glarizza/seerr-guess-who/internal/store"
 	"github.com/glarizza/seerr-guess-who/internal/sync"
+	"github.com/glarizza/seerr-guess-who/internal/tautulli"
+	"github.com/glarizza/seerr-guess-who/internal/watchsync"
 	"github.com/glarizza/seerr-guess-who/internal/web"
 )
 
@@ -88,6 +90,15 @@ func run() error {
 		HasStartDate: cfg.HasStartDate,
 	}
 
+	// Watch sync (optional; design doc §18.2 — aggregate-only).
+	var watchSyncer *watchsync.Syncer
+	if watchsync.Configured(cfg.TautulliURL, cfg.TautulliKey) {
+		watchSyncer = &watchsync.Syncer{DB: db, Client: tautulli.New(cfg.TautulliURL, cfg.TautulliKey), Log: log}
+		log.Info("watch sync enabled", "filter", cfg.RoundFilter)
+	} else if cfg.TautulliURL != "" || cfg.TautulliKey != "" {
+		log.Warn("TAUTULLI_URL/TAUTULLI_API_KEY half-configured; watch sync disabled")
+	}
+
 	// Web app: Plex service gets its stable client ID from the app (stored
 	// in settings so it survives restarts).
 	plexSvc := plexauth.NewHTTPService("")
@@ -96,7 +107,8 @@ func run() error {
 		return fmt.Errorf("init web app: %w", err)
 	}
 	plexSvc.ClientIdentifier = app.ClientID()
-	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound}
+	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound,
+		WatchFilter: cfg.RoundFilter}
 	app.Seerr = client
 
 	if !strings.HasPrefix(cfg.AppURL, "https://") &&
@@ -123,6 +135,13 @@ func run() error {
 				log.Info("sync complete",
 					"users", res.Users, "requests", res.Requests,
 					"mediaAdded", res.MediaAdded, "metadataUpdated", res.MetaUpd)
+			}
+			if watchSyncer != nil {
+				wctx, wcancel := context.WithTimeout(ctx, 10*time.Minute)
+				if _, werr := watchSyncer.RunOnce(wctx); werr != nil {
+					log.Error("watch sync failed; serving cached data", "error", werr)
+				}
+				wcancel()
 			}
 			select {
 			case <-ctx.Done():

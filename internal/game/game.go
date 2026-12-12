@@ -67,10 +67,14 @@ type Reveal struct {
 	Streak        int
 	TotalPoints   int
 	OthersCorrect int
-	Title         string
-	Year          int
-	MediaType     string
-	PosterPath    string
+	// Watch data (aggregate-only; design doc §18.2). WatchTracked is true
+	// when watch_stats has a row for this item.
+	WatchTracked bool
+	WatchedBy    int
+	Title        string
+	Year         int
+	MediaType    string
+	PosterPath   string
 }
 
 // GuessResult is what one guess submission produces. A non-final result is
@@ -93,6 +97,10 @@ type Game struct {
 	// GuessesPerRound is how many attempts a player gets before the answer
 	// is revealed. Zero means the default of 3 (playtest decision, 2026-12-11).
 	GuessesPerRound int
+	// WatchFilter restricts the round pool by Tautulli watch data
+	// ("", "any": no filtering; "watched": at least one view;
+	// "unwatched": never watched). Design doc §18.2.
+	WatchFilter string
 }
 
 // maxGuesses returns the configured attempt count (default 3).
@@ -144,8 +152,19 @@ type candidate struct {
 // player is the answer are "free points", accepted by the owner as the tradeoff.
 func (g *Game) NewRound(ctx context.Context, playerID int) (Round, error) {
 	// Candidates: either unseen or previously answered wrong. Unseen sort
-	// first; RANDOM() breaks ties.
-	const candidates = `
+	// first; RANDOM() breaks ties. Watch filter appended when configured.
+	watchClause := ""
+	switch g.WatchFilter {
+	case "watched":
+		watchClause = `AND EXISTS (
+		        SELECT 1 FROM watch_stats ws
+		        WHERE ws.media_id = em.media_id AND ws.views > 0)`
+	case "unwatched":
+		watchClause = `AND NOT EXISTS (
+		        SELECT 1 FROM watch_stats ws
+		        WHERE ws.media_id = em.media_id AND ws.views > 0)`
+	}
+	candidates := `
 		SELECT em.media_id, em.title, COALESCE(em.year,0), em.media_type,
 		       COALESCE(em.poster_path,''), em.answer_user_id, em.first_requested_at
 		FROM eligible_media em
@@ -161,6 +180,7 @@ func (g *Game) NewRound(ctx context.Context, playerID int) (Round, error) {
 		            AND r2.guessed_user_id IS NOT NULL AND r2.correct = 0
 		        )
 		      )
+		` + watchClause + `
 		ORDER BY
 		  (EXISTS (
 		    SELECT 1 FROM rounds r3
@@ -642,7 +662,8 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessUserID i
 	}, nil
 }
 
-// fillRevealMedia loads the guessed-about item's display fields.
+// fillRevealMedia loads the guessed-about item's display fields plus its
+// watch aggregate (design doc §18.2: counts only, never who).
 func (g *Game) fillRevealMedia(ctx context.Context, reveal *Reveal, mediaID int) {
 	var firstRequested, title, mediaType, poster string
 	var year sql.NullInt64
@@ -655,6 +676,17 @@ func (g *Game) fillRevealMedia(ctx context.Context, reveal *Reveal, mediaID int)
 	}
 	reveal.Title, reveal.MediaType, reveal.PosterPath = title, mediaType, poster
 	reveal.Year = int(year.Int64)
+	var views, distinct int
+	if err := g.DB.QueryRowContext(ctx,
+		`SELECT views, distinct_viewers FROM watch_stats WHERE media_id = ?`, mediaID).
+		Scan(&views, &distinct); err == nil {
+		reveal.WatchTracked = true
+		if distinct > 0 {
+			reveal.WatchedBy = distinct
+		} else {
+			reveal.WatchedBy = views
+		}
+	}
 }
 
 // optionsByID loads display data for user IDs, preserving order.

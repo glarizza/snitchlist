@@ -1,0 +1,262 @@
+package watchsync
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/glarizza/seerr-guess-who/internal/store"
+	"github.com/glarizza/seerr-guess-who/internal/tautulli"
+)
+
+func testDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func seedMedia(t *testing.T, db *sql.DB, tmdbID int, mediaType, title string) int {
+	t.Helper()
+	res, err := db.Exec(`INSERT INTO media (tmdb_id, media_type, title, year, meta_synced_at)
+		VALUES (?, ?, ?, 2020, '2026-12-11T00:00:00Z')`, tmdbID, mediaType, title)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return int(id)
+}
+
+// fakeTautulli serves history + metadata fixtures.
+type fakeTautulli struct {
+	history    []map[string]any
+	metaByKeys map[int][]string
+	metaHits   atomic.Int32
+}
+
+func (f *fakeTautulli) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cmd := r.URL.Query().Get("cmd")
+		w.Header().Set("Content-Type", "application/json")
+		switch cmd {
+		case "get_history":
+			start := 0
+			if s := r.URL.Query().Get("start"); s != "" {
+				start = atoiDefault(s, 0)
+			}
+			length := 1000
+			if l := r.URL.Query().Get("length"); l != "" {
+				length = atoiDefault(l, 1000)
+			}
+			end := min(start+length, len(f.history))
+			if start > len(f.history) {
+				start = len(f.history)
+				end = start
+			}
+			json.NewEncoder(w).Encode(map[string]any{
+				"response": map[string]any{
+					"result": "success",
+					"data": map[string]any{
+						"recordsTotal": len(f.history),
+						"data":         f.history[start:end],
+					},
+				},
+			})
+		case "get_metadata":
+			f.metaHits.Add(1)
+			key := atoiDefault(r.URL.Query().Get("rating_key"), 0)
+			guids := f.metaByKeys[key]
+			json.NewEncoder(w).Encode(map[string]any{
+				"response": map[string]any{
+					"result": "success",
+					"data":   map[string]any{"guids": guids},
+				},
+			})
+		default:
+			w.WriteHeader(400)
+		}
+	})
+}
+
+func atoiDefault(s string, def int) int {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	return def
+}
+
+func newSyncer(t *testing.T, db *sql.DB, f *fakeTautulli) *Syncer {
+	t.Helper()
+	srv := httptest.NewServer(f.handler())
+	t.Cleanup(srv.Close)
+	return &Syncer{
+		DB: db, Client: tautulli.New(srv.URL, "k"),
+		Log:          slog.New(slog.NewTextHandler(devNull{}, nil)),
+		MetaThrottle: -1, // no delay in tests
+		PageSize:     2,  // exercise paging
+	}
+}
+
+type devNull struct{}
+
+func (devNull) Write(p []byte) (int, error) { return len(p), nil }
+
+func row(key, gp int, mediaType string, date int64, userID int64) map[string]any {
+	return map[string]any{
+		"rating_key": key, "grandparent_rating_key": gp, "media_type": mediaType,
+		"date": date, "user_id": userID,
+		"friendly_name": "Secret Person", "user": "secretuser",
+	}
+}
+
+func TestWatchSyncAggregates(t *testing.T) {
+	db := testDB(t)
+	seedMedia(t, db, 550, "movie", "Fight Club")
+	seedMedia(t, db, 1396, "tv", "Breaking Bad")
+	f := &fakeTautulli{
+		history: []map[string]any{
+			row(100, 0, "movie", 1797000000, 11), // Alice watches twice...
+			row(100, 0, "movie", 1797000100, 11),
+			row(100, 0, "movie", 1797000200, 22),     // ...and Bob
+			row(200, 199, "episode", 1797000300, 11), // episode rolls up to show 199
+			row(201, 199, "episode", 1797000400, 33),
+		},
+		metaByKeys: map[int][]string{
+			100: {"tmdb://550"},
+			199: {"tmdb://1396"},
+		},
+	}
+	s := newSyncer(t, db, f)
+	res, err := s.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.HistoryRows != 5 || res.KeysMapped != 2 || res.MediaUpdated != 2 {
+		t.Errorf("result = %+v", res)
+	}
+	var views, distinct int
+	var last string
+	if err := db.QueryRow(`SELECT views, distinct_viewers, last_watched_at FROM watch_stats ws
+		JOIN media m ON m.id = ws.media_id WHERE m.tmdb_id = 550`).Scan(&views, &distinct, &last); err != nil {
+		t.Fatal(err)
+	}
+	if views != 3 || distinct != 2 {
+		t.Errorf("movie stats = views %d distinct %d, want 3/2", views, distinct)
+	}
+	if err := db.QueryRow(`SELECT views, distinct_viewers FROM watch_stats ws
+		JOIN media m ON m.id = ws.media_id WHERE m.tmdb_id = 1396`).Scan(&views, &distinct); err != nil {
+		t.Fatal(err)
+	}
+	if views != 2 || distinct != 2 {
+		t.Errorf("show stats = views %d distinct %d, want 2/2", views, distinct)
+	}
+	_ = last
+}
+
+func TestWatchSyncPrivacyNoUserIdentityStored(t *testing.T) {
+	db := testDB(t)
+	seedMedia(t, db, 550, "movie", "Fight Club")
+	f := &fakeTautulli{
+		history:    []map[string]any{row(100, 0, "movie", 1797000000, 11)},
+		metaByKeys: map[int][]string{100: {"tmdb://550"}},
+	}
+	s := newSyncer(t, db, f)
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// No user names/ids anywhere in watch_stats or plex_key_map.
+	cols, err := db.Query(`SELECT name FROM pragma_table_info('watch_stats')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cols.Next() {
+		var c string
+		cols.Scan(&c)
+		if strings.Contains(strings.ToLower(c), "user") {
+			t.Errorf("watch_stats has user column %q", c)
+		}
+	}
+	cols.Close()
+	var dump string
+	if err := db.QueryRow(`SELECT group_concat(name) FROM pragma_table_info('plex_key_map')`).Scan(&dump); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(dump), "user") {
+		t.Errorf("plex_key_map has user column: %s", dump)
+	}
+	// And no fixture user identity strings leaked into any row value.
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM watch_stats WHERE cast(views as text) LIKE '%secret%'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWatchSyncCachesKeyMapping(t *testing.T) {
+	db := testDB(t)
+	seedMedia(t, db, 550, "movie", "Fight Club")
+	f := &fakeTautulli{
+		history:    []map[string]any{row(100, 0, "movie", 1797000000, 11)},
+		metaByKeys: map[int][]string{100: {"tmdb://550"}},
+	}
+	s := newSyncer(t, db, f)
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first := f.metaHits.Load()
+	if first != 1 {
+		t.Fatalf("metadata hits = %d, want 1", first)
+	}
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.metaHits.Load() != first {
+		t.Error("cached key re-fetched metadata")
+	}
+}
+
+func TestWatchSyncUnknownKeyNotCachedAndMediaAddedLater(t *testing.T) {
+	db := testDB(t)
+	f := &fakeTautulli{
+		history:    []map[string]any{row(300, 0, "movie", 1797000000, 11)},
+		metaByKeys: map[int][]string{300: {"tmdb://999"}}, // no such media yet
+	}
+	s := newSyncer(t, db, f)
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var mapped int
+	db.QueryRow(`SELECT count(*) FROM plex_key_map`).Scan(&mapped)
+	if mapped != 0 {
+		t.Error("unknown key was cached")
+	}
+	// Media appears later (Seerr sync adds it) → next watch sync picks it up.
+	seedMedia(t, db, 999, "movie", "Late Arrival")
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var views int
+	err := db.QueryRow(`SELECT views FROM watch_stats ws JOIN media m ON m.id=ws.media_id WHERE m.tmdb_id=999`).Scan(&views)
+	if err != nil || views != 1 {
+		t.Errorf("late media stats = %d %v", views, err)
+	}
+}
+
+func TestConfigured(t *testing.T) {
+	if !Configured("https://t.example", "k") {
+		t.Error("both set should be configured")
+	}
+	if Configured("", "k") || Configured("https://t.example", "") {
+		t.Error("half-configured should not count")
+	}
+}

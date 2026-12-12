@@ -708,3 +708,50 @@ func forceAnswer(t *testing.T, db *sql.DB, g *Game, userID int) error {
 	// No-op: hintWorldOpts already guarantees a single eligible item.
 	return nil
 }
+
+func TestWatchFilterAndRevealStats(t *testing.T) {
+	db := testDB(t)
+	seedUser(t, db, 1, "Alice", 5)
+	seedUser(t, db, 2, "Bob", 5)
+	seedUser(t, db, 99, "Player", 0)
+	watched := seedMedia(t, db, 3001, "movie", "WatchedOne")
+	unwatched := seedMedia(t, db, 3002, "movie", "NeverSeen")
+	seedRequest(t, db, 30011, 1, watched, 2, time.Now().UTC())
+	seedRequest(t, db, 30012, 2, unwatched, 2, time.Now().UTC())
+	if _, err := db.Exec(`INSERT INTO watch_stats (media_id, views, distinct_viewers, synced_at)
+		VALUES (?, 4, 3, '2026-12-11T00:00:00Z')`, watched); err != nil {
+		t.Fatal(err)
+	}
+
+	watchedGame := &Game{DB: db, Rand: rand.New(rand.NewSource(1)), WatchFilter: "watched"}
+	r, err := watchedGame.NewRound(context.Background(), 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Title != "WatchedOne" {
+		t.Errorf("watched filter picked %q", r.Title)
+	}
+	res, err := watchedGame.SubmitGuess(context.Background(), r.ID, 99, r.AnswerUserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Reveal.WatchTracked || res.Reveal.WatchedBy != 3 {
+		t.Errorf("reveal watch stats = tracked %v by %d", res.Reveal.WatchTracked, res.Reveal.WatchedBy)
+	}
+
+	unwatchedGame := &Game{DB: db, Rand: rand.New(rand.NewSource(1)), WatchFilter: "unwatched"}
+	r2, err := unwatchedGame.NewRound(context.Background(), 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.Title != "NeverSeen" {
+		t.Errorf("unwatched filter picked %q", r2.Title)
+	}
+	res2, err := unwatchedGame.SubmitGuess(context.Background(), r2.ID, 99, r2.AnswerUserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Reveal.WatchTracked {
+		t.Error("unwatched item should have no watch_stats row")
+	}
+}

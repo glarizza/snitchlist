@@ -1,0 +1,125 @@
+// Package tautulli is a minimal client for the Tautulli API v2, scoped to
+// what the watch-stats sync needs: history paging and item metadata GUIDs.
+package tautulli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Client talks to a Tautulli instance with an API key.
+type Client struct {
+	BaseURL string
+	APIKey  string
+	HTTP    *http.Client
+}
+
+func New(baseURL, apiKey string) *Client {
+	return &Client{
+		BaseURL: strings.TrimRight(baseURL, "/"),
+		APIKey:  apiKey,
+		HTTP:    &http.Client{Timeout: 60 * time.Second},
+	}
+}
+
+// HistoryRow is one play event (fields we rely on).
+type HistoryRow struct {
+	RatingKey            int    `json:"rating_key"`
+	GrandparentRatingKey int    `json:"grandparent_rating_key"`
+	MediaType            string `json:"media_type"` // movie | episode | tv ...
+	Date                 int64  `json:"date"`       // epoch seconds
+	UserID               int64  `json:"user_id"`    // Plex user id — aggregate only!
+}
+
+type historyPage struct {
+	Response struct {
+		Result string `json:"result"`
+		Data   struct {
+			RecordsTotal int          `json:"recordsTotal"`
+			Data         []HistoryRow `json:"data"`
+		} `json:"data"`
+	} `json:"response"`
+}
+
+// History returns one page of watch history, newest first.
+func (c *Client) History(ctx context.Context, start, length int) ([]HistoryRow, int, error) {
+	q := url.Values{
+		"apikey": {c.APIKey},
+		"cmd":    {"get_history"},
+		"start":  {strconv.Itoa(start)},
+		"length": {strconv.Itoa(length)},
+	}
+	var p historyPage
+	if err := c.get(ctx, q, &p); err != nil {
+		return nil, 0, err
+	}
+	if p.Response.Result != "success" {
+		return nil, 0, fmt.Errorf("tautulli get_history: %s", p.Response.Result)
+	}
+	return p.Response.Data.Data, p.Response.Data.RecordsTotal, nil
+}
+
+// MetadataGUIDs returns the GUID list for a Plex rating key, e.g.
+// ["imdb://tt0113497", "tmdb://278"]. Empty string entries ignored.
+func (c *Client) MetadataGUIDs(ctx context.Context, ratingKey int) ([]string, error) {
+	q := url.Values{
+		"apikey":     {c.APIKey},
+		"cmd":        {"get_metadata"},
+		"rating_key": {strconv.Itoa(ratingKey)},
+	}
+	var resp struct {
+		Response struct {
+			Result string `json:"result"`
+			Data   struct {
+				GUIDs []string `json:"guids"`
+			} `json:"data"`
+		} `json:"response"`
+	}
+	if err := c.get(ctx, q, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Response.Result != "success" {
+		return nil, fmt.Errorf("tautulli get_metadata: %s", resp.Response.Result)
+	}
+	return resp.Response.Data.GUIDs, nil
+}
+
+// TMDBID extracts the TMDB id from a GUID list; 0 when absent.
+func TMDBID(guids []string) int {
+	for _, g := range guids {
+		if rest, ok := strings.CutPrefix(g, "tmdb://"); ok {
+			if n, err := strconv.Atoi(rest); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func (c *Client) get(ctx context.Context, q url.Values, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.BaseURL+"/api/v2?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("tautulli: %s", resp.Status)
+	}
+	return json.Unmarshal(body, out)
+}
