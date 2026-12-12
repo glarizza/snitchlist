@@ -100,7 +100,7 @@ func TestCallbackAuthorizedKnownUser(t *testing.T) {
 	// Session cookie must be set.
 	var found *http.Cookie
 	for _, c := range w.Result().Cookies() {
-		if c.Name == "__Host-session" && c.Value != "" {
+		if (c.Name == "__Host-session" || c.Name == "session") && c.Value != "" {
 			found = c
 		}
 	}
@@ -133,7 +133,7 @@ func TestCallbackUnknownPlexUserRejected(t *testing.T) {
 		t.Errorf("rejection page = %d %s", w.Code, w.Body.String())
 	}
 	for _, c := range w.Result().Cookies() {
-		if c.Name == "__Host-session" && c.Value != "" {
+		if (c.Name == "__Host-session" || c.Name == "session") && c.Value != "" {
 			t.Error("session created for unmatched user")
 		}
 	}
@@ -182,7 +182,7 @@ func TestLogoutClearsSession(t *testing.T) {
 	app.Routes().ServeHTTP(w, req)
 	var token string
 	for _, c := range w.Result().Cookies() {
-		if c.Name == "__Host-session" {
+		if c.Name == "__Host-session" || c.Name == "session" {
 			token = c.Value
 		}
 	}

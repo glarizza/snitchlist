@@ -209,7 +209,9 @@ func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookieName); err == nil {
+	if c, err := r.Cookie(hostSessionCookie); err == nil {
+		_ = a.Sessions.Delete(r.Context(), c.Value)
+	} else if c, err := r.Cookie(plainSessionCookie); err == nil {
 		_ = a.Sessions.Delete(r.Context(), c.Value)
 	}
 	http.SetCookie(w, clearedSessionCookie(a.AppURL))

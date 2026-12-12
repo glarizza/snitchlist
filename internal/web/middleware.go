@@ -17,8 +17,11 @@ const ctxSession ctxKey = iota
 func withSession(db *sql.DB, s *Sessions, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := ""
-		if c, err := r.Cookie(sessionCookieName); err == nil {
-			token = c.Value
+		for _, name := range []string{hostSessionCookie, plainSessionCookie} {
+			if c, err := r.Cookie(name); err == nil && c.Value != "" {
+				token = c.Value
+				break
+			}
 		}
 		if sess, err := s.Lookup(r.Context(), token); err == nil {
 			r = r.WithContext(context.WithValue(r.Context(), ctxSession, sess))

@@ -127,11 +127,21 @@ func (s *Sessions) PurgeExpired(ctx context.Context) error {
 	return err
 }
 
-const sessionCookieName = "__Host-session"
+const (
+	hostSessionCookie  = "__Host-session" // https deployments (production)
+	plainSessionCookie = "session"        // http://localhost dev only
+)
+
+func sessionCookieName(appURL string) string {
+	if strings.HasPrefix(appURL, "https://") {
+		return hostSessionCookie
+	}
+	return plainSessionCookie
+}
 
 func sessionCookie(sess Session, appURL string) *http.Cookie {
 	return &http.Cookie{
-		Name:     sessionCookieName,
+		Name:     sessionCookieName(appURL),
 		Value:    sess.Token,
 		Path:     "/",
 		HttpOnly: true,
