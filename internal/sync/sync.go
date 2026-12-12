@@ -1,0 +1,394 @@
+// Package sync pulls users, requests and media metadata from Seerr into SQLite.
+package sync
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/glarizza/seerr-guess-who/internal/seerr"
+	"github.com/glarizza/seerr-guess-who/internal/store"
+)
+
+const (
+	settingLastOK      = "last_sync_ok_at"
+	settingLastAttempt = "last_sync_attempt_at"
+	settingLastCounts  = "last_sync_counts"
+	settingLastError   = "last_sync_error"
+)
+
+// Syncer copies Seerr state into the local database.
+type Syncer struct {
+	DB     *sql.DB
+	Client *seerr.Client
+	Log    *slog.Logger
+	// StartDate, when set, skips requests created before it (D18).
+	StartDate    time.Time
+	HasStartDate bool
+	// MetaMaxAge: refetch metadata older than this (default 30 days).
+	MetaMaxAge time.Duration
+	// MetaThrottle is the minimum delay between metadata API calls (default 200ms ≈ 5/s).
+	MetaThrottle time.Duration
+}
+
+// Result reports what one sync pass did.
+type Result struct {
+	Users      int
+	Requests   int
+	MediaAdded int
+	MetaUpd    int
+	StartedAt  time.Time
+}
+
+func (s *Syncer) logger() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+func (s *Syncer) metaMaxAge() time.Duration {
+	if s.MetaMaxAge > 0 {
+		return s.MetaMaxAge
+	}
+	return 30 * 24 * time.Hour
+}
+
+func (s *Syncer) metaThrottle() time.Duration {
+	if s.MetaThrottle >= 0 {
+		return s.MetaThrottle
+	}
+	return 200 * time.Millisecond
+}
+
+// RunOnce performs one full sync pass. Data changes are applied in a single
+// transaction so a mid-pass failure leaves the previous state intact.
+// Metadata fetching happens after the transaction and is best-effort.
+func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
+	now := time.Now().UTC()
+	res := Result{StartedAt: now}
+
+	if err := store.SetSetting(s.DB, settingLastAttempt, now.Format(time.RFC3339)); err != nil {
+		return res, err
+	}
+
+	users, err := s.fetchAllUsers(ctx)
+	if err != nil {
+		s.recordError(err)
+		return res, err
+	}
+	requests, err := s.fetchAllRequests(ctx)
+	if err != nil {
+		s.recordError(err)
+		return res, err
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return res, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after commit
+
+	knownUsers, err := s.applyUsers(ctx, tx, users, now)
+	if err != nil {
+		s.recordError(err)
+		return res, err
+	}
+	nReq, nMedia, err := s.applyRequests(ctx, tx, requests, knownUsers, now)
+	if err != nil {
+		s.recordError(err)
+		return res, err
+	}
+	if err := tx.Commit(); err != nil {
+		s.recordError(err)
+		return res, err
+	}
+
+	res.Users = len(users)
+	res.Requests = nReq
+	res.MediaAdded = nMedia
+
+	counts, _ := json.Marshal(map[string]int{
+		"users": res.Users, "requests": res.Requests, "media": nMedia,
+	})
+	_ = store.SetSetting(s.DB, settingLastOK, now.Format(time.RFC3339))
+	_ = store.SetSetting(s.DB, settingLastCounts, string(counts))
+	_ = store.SetSetting(s.DB, settingLastError, "")
+
+	res.MetaUpd = s.refreshMetadata(ctx, now)
+	return res, nil
+}
+
+func (s *Syncer) recordError(err error) {
+	s.logger().Error("sync failed", "error", err)
+	_ = store.SetSetting(s.DB, settingLastError, err.Error())
+}
+
+func (s *Syncer) fetchAllUsers(ctx context.Context) ([]seerr.User, error) {
+	var out []seerr.User
+	for pageNum := 1; ; pageNum++ {
+		p, err := s.Client.ListUsers(ctx, pageNum)
+		if err != nil {
+			return nil, fmt.Errorf("list users page %d: %w", pageNum, err)
+		}
+		out = append(out, p.Results...)
+		if pageNum >= p.PageInfo.Pages || len(p.Results) == 0 {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (s *Syncer) fetchAllRequests(ctx context.Context) ([]seerr.Request, error) {
+	var out []seerr.Request
+	for pageNum := 1; ; pageNum++ {
+		p, err := s.Client.ListRequests(ctx, pageNum)
+		if err != nil {
+			return nil, fmt.Errorf("list requests page %d: %w", pageNum, err)
+		}
+		out = append(out, p.Results...)
+		if pageNum >= p.PageInfo.Pages || len(p.Results) == 0 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// applyUsers upserts users (resetting deleted) and marks everyone else deleted.
+// Returns the set of known user IDs.
+func (s *Syncer) applyUsers(ctx context.Context, tx *sql.Tx, users []seerr.User, now time.Time) (map[int]bool, error) {
+	ts := now.Format(time.RFC3339Nano)
+	known := make(map[int]bool, len(users))
+	for _, u := range users {
+		known[u.ID] = true
+		admin := 0
+		if u.IsAdmin() {
+			admin = 1
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO users (id, plex_id, display_name, avatar_url, email, is_admin, request_count, deleted, synced_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				plex_id = excluded.plex_id,
+				display_name = excluded.display_name,
+				avatar_url = excluded.avatar_url,
+				email = excluded.email,
+				is_admin = excluded.is_admin,
+				request_count = excluded.request_count,
+				deleted = 0,
+				synced_at = excluded.synced_at`,
+			u.ID, u.PlexID, u.DisplayName, nullIfEmpty(u.Avatar), nullIfEmpty(u.Email),
+			admin, u.RequestCount, ts)
+		if err != nil {
+			return nil, fmt.Errorf("upsert user %d: %w", u.ID, err)
+		}
+	}
+	// Users not seen in this pass are marked deleted (design doc §7.4).
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET deleted = 1 WHERE deleted = 0 AND synced_at <> ?`, ts); err != nil {
+		return nil, fmt.Errorf("mark missing users deleted: %w", err)
+	}
+	return known, nil
+}
+
+// applyRequests upserts media and requests, honoring the DATA_START_DATE
+// cutoff, and marks requests not seen in this pass as deleted.
+func (s *Syncer) applyRequests(ctx context.Context, tx *sql.Tx, requests []seerr.Request,
+	knownUsers map[int]bool, now time.Time) (nReq, nMedia int, err error) {
+
+	ts := now.Format(time.RFC3339Nano)
+	skippedCutoff, skippedUnknown := 0, 0
+	for _, r := range requests {
+		created := r.CreatedAt.Time()
+		if s.HasStartDate && created.Before(s.StartDate) {
+			skippedCutoff++
+			continue
+		}
+		if !knownUsers[r.RequestedBy.ID] {
+			s.logger().Warn("request references unknown user; skipping",
+				"request", r.ID, "user", r.RequestedBy.ID)
+			skippedUnknown++
+			continue
+		}
+		mediaType := r.Media.MediaType
+		if mediaType != "movie" && mediaType != "tv" {
+			s.logger().Warn("request with unknown media type; skipping",
+				"request", r.ID, "type", mediaType)
+			continue
+		}
+		mediaID, added, err := upsertMedia(ctx, tx, r.Media.TMDBID, mediaType)
+		if err != nil {
+			return nReq, nMedia, fmt.Errorf("upsert media %d/%s: %w", r.Media.TMDBID, mediaType, err)
+		}
+		nMedia += added
+		is4k := 0
+		if r.Is4K {
+			is4k = 1
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO requests (id, media_id, requested_by, status, is_4k, created_at, deleted, synced_at)
+			VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				media_id = excluded.media_id,
+				requested_by = excluded.requested_by,
+				status = excluded.status,
+				is_4k = excluded.is_4k,
+				created_at = excluded.created_at,
+				deleted = 0,
+				synced_at = excluded.synced_at`,
+			r.ID, mediaID, r.RequestedBy.ID, r.Status, is4k,
+			created.Format(time.RFC3339), ts)
+		if err != nil {
+			return nReq, nMedia, fmt.Errorf("upsert request %d: %w", r.ID, err)
+		}
+		nReq++
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE requests SET deleted = 1 WHERE deleted = 0 AND synced_at <> ?`, ts); err != nil {
+		return nReq, nMedia, fmt.Errorf("mark missing requests deleted: %w", err)
+	}
+	if skippedCutoff > 0 || skippedUnknown > 0 {
+		s.logger().Info("request sync skip counts",
+			"beforeStartDate", skippedCutoff, "unknownRequester", skippedUnknown)
+	}
+	return nReq, nMedia, nil
+}
+
+func upsertMedia(ctx context.Context, tx *sql.Tx, tmdbID int, mediaType string) (id int64, added int, err error) {
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM media WHERE tmdb_id = ? AND media_type = ?`, tmdbID, mediaType).Scan(&id)
+	if err == nil {
+		return id, 0, nil
+	}
+	if err != sql.ErrNoRows {
+		return 0, 0, err
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO media (tmdb_id, media_type) VALUES (?, ?)`, tmdbID, mediaType)
+	if err != nil {
+		return 0, 0, err
+	}
+	id, err = res.LastInsertId()
+	if err != nil {
+		return 0, 0, err
+	}
+	return id, 1, nil
+}
+
+// refreshMetadata fetches title/year/poster/genres for media rows that are
+// missing metadata or stale, rate-limited. Errors are logged, never fatal.
+func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
+	cutoff := now.Add(-s.metaMaxAge()).Format(time.RFC3339)
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, tmdb_id, media_type FROM media
+		WHERE meta_synced_at IS NULL OR meta_synced_at = '' OR meta_synced_at < ?`, cutoff)
+	if err != nil {
+		s.logger().Error("query stale metadata", "error", err)
+		return 0
+	}
+	type row struct {
+		id        int64
+		tmdbID    int
+		mediaType string
+	}
+	var stale []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.tmdbID, &r.mediaType); err != nil {
+			rows.Close()
+			s.logger().Error("scan metadata row", "error", err)
+			return 0
+		}
+		stale = append(stale, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		s.logger().Error("metadata rows", "error", err)
+		return 0
+	}
+
+	ts := now.Format(time.RFC3339Nano)
+	updated := 0
+	for i, r := range stale {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return updated
+			case <-time.After(s.metaThrottle()):
+			}
+		}
+		title, year, poster, genres, err := s.fetchMeta(ctx, r.tmdbID, r.mediaType)
+		if err != nil {
+			s.logger().Warn("metadata fetch failed; will retry next sync",
+				"tmdbId", r.tmdbID, "type", r.mediaType, "error", err)
+			continue
+		}
+		_, err = s.DB.ExecContext(ctx, `
+			UPDATE media SET title = ?, year = ?, poster_path = ?, genres = ?, meta_synced_at = ?
+			WHERE id = ?`, title, year, nullIfEmpty(poster), mustJSON(genres), ts, r.id)
+		if err != nil {
+			s.logger().Error("update metadata", "error", err, "mediaId", r.id)
+			continue
+		}
+		updated++
+	}
+	if updated > 0 {
+		s.logger().Info("metadata refreshed", "count", updated)
+	}
+	return updated
+}
+
+func (s *Syncer) fetchMeta(ctx context.Context, tmdbID int, mediaType string) (title string, year int, poster string, genres []string, err error) {
+	if mediaType == "movie" {
+		m, err := s.Client.Movie(ctx, tmdbID)
+		if err != nil {
+			return "", 0, "", nil, err
+		}
+		return m.Title, yearOf(m.ReleaseDate), m.PosterPath, genreNames(m.Genres), nil
+	}
+	v, err := s.Client.TV(ctx, tmdbID)
+	if err != nil {
+		return "", 0, "", nil, err
+	}
+	return v.Name, yearOf(v.FirstAirDate), v.PosterPath, genreNames(v.Genres), nil
+}
+
+func yearOf(date string) int {
+	if len(date) >= 4 {
+		y := 0
+		for _, ch := range date[:4] {
+			if ch < '0' || ch > '9' {
+				return 0
+			}
+			y = y*10 + int(ch-'0')
+		}
+		return y
+	}
+	return 0
+}
+
+func genreNames(gs []seerr.Genre) []string {
+	out := make([]string, 0, len(gs))
+	for _, g := range gs {
+		out = append(out, g.Name)
+	}
+	return out
+}
+
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func mustJSON(v []string) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}

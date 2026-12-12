@@ -1,0 +1,126 @@
+// Package config loads and validates environment configuration.
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config holds all runtime configuration, loaded from environment variables.
+type Config struct {
+	SeerrURL        string
+	SeerrAPIKey     string
+	AppURL          string
+	DataDir         string
+	ListenAddr      string
+	TZ              string
+	SyncInterval    time.Duration
+	DataStartDate   time.Time // zero means "all history" (D18)
+	HasStartDate    bool
+	LogLevel        string
+	AdminSeerrIDs   []int
+	OptedOutCanPlay bool
+	MinDecoys       int
+}
+
+// Load reads configuration from the process environment and validates it.
+// Missing or malformed required values return an error; callers must exit.
+func Load() (Config, error) {
+	return load(os.Getenv)
+}
+
+func load(getenv func(string) string) (Config, error) {
+	var c Config
+	var errs []string
+
+	c.SeerrURL = strings.TrimSpace(getenv("SEERR_URL"))
+	if c.SeerrURL == "" {
+		errs = append(errs, "SEERR_URL is required")
+	}
+	c.SeerrAPIKey = strings.TrimSpace(getenv("SEERR_API_KEY"))
+	if c.SeerrAPIKey == "" {
+		errs = append(errs, "SEERR_API_KEY is required")
+	}
+
+	c.AppURL = strings.TrimSpace(getenv("APP_URL"))
+	c.DataDir = getenv("DATA_DIR")
+	if c.DataDir == "" {
+		c.DataDir = "/data"
+	}
+	c.ListenAddr = getenv("LISTEN_ADDR")
+	if c.ListenAddr == "" {
+		c.ListenAddr = ":8080"
+	}
+	c.TZ = getenv("TZ")
+	if c.TZ == "" {
+		c.TZ = "America/Los_Angeles"
+	}
+
+	c.SyncInterval = 15 * time.Minute
+	if v := strings.TrimSpace(getenv("SYNC_INTERVAL")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			errs = append(errs, fmt.Sprintf("SYNC_INTERVAL %q is not a valid positive duration", v))
+		} else {
+			c.SyncInterval = d
+		}
+	}
+
+	if v := strings.TrimSpace(getenv("DATA_START_DATE")); v != "" {
+		t, err := time.Parse("2006-01-02", v)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("DATA_START_DATE %q is not YYYY-MM-DD", v))
+		} else {
+			c.DataStartDate = t
+			c.HasStartDate = true
+		}
+	}
+
+	c.LogLevel = getenv("LOG_LEVEL")
+	if c.LogLevel == "" {
+		c.LogLevel = "info"
+	}
+
+	if v := strings.TrimSpace(getenv("ADMIN_SEERR_IDS")); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			n, err := strconv.Atoi(part)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("ADMIN_SEERR_IDS contains non-integer %q", part))
+				continue
+			}
+			c.AdminSeerrIDs = append(c.AdminSeerrIDs, n)
+		}
+	}
+
+	c.OptedOutCanPlay = true
+	if v := strings.TrimSpace(getenv("OPTED_OUT_CAN_PLAY")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("OPTED_OUT_CAN_PLAY %q is not a boolean", v))
+		} else {
+			c.OptedOutCanPlay = b
+		}
+	}
+
+	c.MinDecoys = 1
+	if v := strings.TrimSpace(getenv("MIN_DECOYS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			errs = append(errs, fmt.Sprintf("MIN_DECOYS %q is not a non-negative integer", v))
+		} else {
+			c.MinDecoys = n
+		}
+	}
+
+	if len(errs) > 0 {
+		return Config{}, fmt.Errorf("invalid configuration: %s", strings.Join(errs, "; "))
+	}
+	return c, nil
+}

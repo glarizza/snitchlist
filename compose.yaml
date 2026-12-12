@@ -1,0 +1,24 @@
+services:
+  app:
+    build:
+      context: . # final (runtime) stage
+    image: seerr-guess-who:local
+    env_file: .env
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data # local disk only — never NFS (design doc D3)
+    restart: unless-stopped
+    healthcheck:
+      # distroless has no shell/curl; the binary doubles as its own prober
+      test: ["CMD", "/app", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  test:
+    build:
+      context: .
+      target: test
+    profiles: ["test"] # run via: docker compose run --rm test

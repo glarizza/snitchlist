@@ -1,0 +1,145 @@
+// seerr-guess-who: "Guess Who" — a request-guessing game over Seerr data.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/glarizza/seerr-guess-who/internal/config"
+	"github.com/glarizza/seerr-guess-who/internal/seerr"
+	"github.com/glarizza/seerr-guess-who/internal/store"
+	"github.com/glarizza/seerr-guess-who/internal/sync"
+	"github.com/glarizza/seerr-guess-who/internal/web"
+)
+
+func main() {
+	// -healthcheck: probe our own /healthz and exit 0/1. Used as the
+	// Docker healthcheck since the distroless runtime has no shell.
+	healthcheck := flag.Bool("healthcheck", false, "probe /healthz and exit")
+	flag.Parse()
+	if *healthcheck {
+		os.Exit(runHealthcheck())
+	}
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "fatal:", err)
+		os.Exit(1)
+	}
+}
+
+func runHealthcheck() int {
+	addr := os.Getenv("LISTEN_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+	if addr[0] == ':' {
+		addr = "localhost" + addr
+	}
+	url := "http://" + addr + "/healthz"
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "healthcheck:", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "healthcheck: status %d\n", resp.StatusCode)
+		return 1
+	}
+	return 0
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	var logLevel slog.Level
+	if err := logLevel.UnmarshalText([]byte(strings.ToLower(cfg.LogLevel))); err != nil {
+		return fmt.Errorf("LOG_LEVEL: %w", err)
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+
+	db, err := store.Open(filepath.Join(cfg.DataDir, "seerr-guess-who.db"))
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer db.Close()
+
+	client := seerr.New(cfg.SeerrURL, cfg.SeerrAPIKey)
+	syncer := &sync.Syncer{
+		DB:           db,
+		Client:       client,
+		Log:          log,
+		StartDate:    cfg.DataStartDate,
+		HasStartDate: cfg.HasStartDate,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// Background sync: once at startup, then every SYNC_INTERVAL.
+	// Seerr being unreachable never stops the HTTP server (design doc §10).
+	go func() {
+		ticker := time.NewTicker(cfg.SyncInterval)
+		defer ticker.Stop()
+		for {
+			sctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+			res, err := syncer.RunOnce(sctx)
+			cancel()
+			if err != nil {
+				log.Error("sync failed; serving cached data", "error", err)
+			} else {
+				log.Info("sync complete",
+					"users", res.Users, "requests", res.Requests,
+					"mediaAdded", res.MediaAdded, "metadataUpdated", res.MetaUpd)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", web.Healthz(db))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("listening", "addr", cfg.ListenAddr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		log.Info("shutting down")
+		shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(shCtx)
+	}
+}
