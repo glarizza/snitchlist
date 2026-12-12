@@ -419,3 +419,24 @@ func TestAboutNoDataFallback(t *testing.T) {
 		t.Errorf("fallback = %s", body)
 	}
 }
+
+func TestAboutShowsCredits(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	round, err := app.Game.NewRound(t.Context(), playerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE media SET credits = '{"cast":["Alice Person","Bob Person"],"director":"Some Director"}' WHERE id = ?`, round.MediaID); err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodPost, fmt.Sprintf("/round/%d/about", round.ID), token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("about = %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{"Alice Person", "Bob Person", "Some Director"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("about missing %q:\n%s", want, body)
+		}
+	}
+}

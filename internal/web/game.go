@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -282,6 +283,9 @@ type aboutView struct {
 	Year      int
 	MediaType string
 	Overview  string
+	Cast      []string
+	Director  string
+	Creators  []string
 	TMDBURL   string
 }
 
@@ -313,10 +317,11 @@ func (a *App) handleAbout(w http.ResponseWriter, r *http.Request) {
 		tmdbID    int
 		year      sql.NullInt64
 		overview  sql.NullString
+		credits   sql.NullString
 	)
 	err = a.DB.QueryRowContext(r.Context(),
-		`SELECT title, media_type, tmdb_id, year, overview FROM media WHERE id = ?`, mediaID).
-		Scan(&title, &mediaType, &tmdbID, &year, &overview)
+		`SELECT title, media_type, tmdb_id, year, overview, credits FROM media WHERE id = ?`, mediaID).
+		Scan(&title, &mediaType, &tmdbID, &year, &overview, &credits)
 	if err != nil {
 		http.Error(w, "media not found", http.StatusNotFound)
 		return
@@ -324,6 +329,16 @@ func (a *App) handleAbout(w http.ResponseWriter, r *http.Request) {
 	view := aboutView{
 		Title: title, MediaType: mediaType, Year: int(year.Int64),
 		TMDBURL: fmt.Sprintf("https://www.themoviedb.org/%s/%d", mediaType, tmdbID),
+	}
+	if credits.Valid && credits.String != "" {
+		var sc struct {
+			Cast     []string `json:"cast"`
+			Director string   `json:"director"`
+			Creators []string `json:"creators"`
+		}
+		if json.Unmarshal([]byte(credits.String), &sc) == nil {
+			view.Cast, view.Director, view.Creators = sc.Cast, sc.Director, sc.Creators
+		}
 	}
 	if overview.Valid && overview.String != "" {
 		view.Overview = overview.String

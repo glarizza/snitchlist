@@ -46,6 +46,16 @@ func (f *fakeSeerr) handler() http.Handler {
 			json.NewEncoder(w).Encode(map[string]any{
 				"title":    "Movie " + strconv.Itoa(id),
 				"overview": "Synopsis of movie " + strconv.Itoa(id),
+				"credits": map[string]any{
+					"cast": []map[string]any{
+						{"name": "Star One", "order": 0},
+						{"name": "Star Two", "order": 1},
+					},
+					"crew": []map[string]any{
+						{"name": "Film Director", "job": "Director"},
+						{"name": "Editor Person", "job": "Editor"},
+					},
+				},
 			})
 		}
 	})
@@ -155,9 +165,12 @@ func TestFullSync(t *testing.T) {
 	if got := count(t, db, `SELECT count(*) FROM media WHERE meta_synced_at IS NOT NULL`); got != 2 {
 		t.Errorf("media with metadata = %d", got)
 	}
-	var title, genres, overview string
-	if err := db.QueryRow(`SELECT title, genres, COALESCE(overview,'') FROM media WHERE tmdb_id=550`).Scan(&title, &genres, &overview); err != nil {
+	var title, genres, overview, credits string
+	if err := db.QueryRow(`SELECT title, genres, COALESCE(overview,''), COALESCE(credits,'') FROM media WHERE tmdb_id=550`).Scan(&title, &genres, &overview, &credits); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(credits, "Star One") || !strings.Contains(credits, `"director":"Film Director"`) {
+		t.Errorf("credits = %q", credits)
 	}
 	if title != "Movie 550" || genres != "[]" {
 		t.Errorf("media 550 = %q %q", title, genres)

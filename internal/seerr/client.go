@@ -112,22 +112,40 @@ func (f *flexTime) UnmarshalJSON(data []byte) error {
 
 func (f flexTime) Time() time.Time { return time.Time(f) }
 
+// CreditPerson is one TMDB credit entry (cast or crew).
+type CreditPerson struct {
+	Name  string `json:"name"`
+	Order int    `json:"order"`
+	Job   string `json:"job"`
+}
+
+// CreditBlock is the TMDB credits object on movie/TV details.
+type CreditBlock struct {
+	Cast []CreditPerson `json:"cast"`
+	Crew []CreditPerson `json:"crew"`
+}
+
 // MovieDetail is the fields we rely on from GET /movie/{id}.
 type MovieDetail struct {
-	Title       string  `json:"title"`
-	ReleaseDate string  `json:"releaseDate"`
-	PosterPath  string  `json:"posterPath"`
-	Overview    string  `json:"overview"`
-	Genres      []Genre `json:"genres"`
+	Title       string      `json:"title"`
+	ReleaseDate string      `json:"releaseDate"`
+	PosterPath  string      `json:"posterPath"`
+	Overview    string      `json:"overview"`
+	Credits     CreditBlock `json:"credits"`
+	Genres      []Genre     `json:"genres"`
 }
 
 // TVDetail is the fields we rely on from GET /tv/{id}.
 type TVDetail struct {
-	Name         string  `json:"name"`
-	FirstAirDate string  `json:"firstAirDate"`
-	PosterPath   string  `json:"posterPath"`
-	Overview     string  `json:"overview"`
-	Genres       []Genre `json:"genres"`
+	Name         string      `json:"name"`
+	FirstAirDate string      `json:"firstAirDate"`
+	PosterPath   string      `json:"posterPath"`
+	Overview     string      `json:"overview"`
+	Credits      CreditBlock `json:"credits"`
+	CreatedBy    []struct {
+		Name string `json:"name"`
+	} `json:"createdBy"`
+	Genres []Genre `json:"genres"`
 }
 
 // Genre is a TMDB genre.

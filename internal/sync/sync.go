@@ -289,7 +289,7 @@ func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id, tmdb_id, media_type FROM media
 		WHERE meta_synced_at IS NULL OR meta_synced_at = '' OR meta_synced_at < ?
-		   OR overview IS NULL OR overview = ''`, cutoff)
+		   OR overview IS NULL OR credits IS NULL`, cutoff)
 	if err != nil {
 		s.logger().Error("query stale metadata", "error", err)
 		return 0
@@ -325,15 +325,18 @@ func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
 			case <-time.After(s.metaThrottle()):
 			}
 		}
-		title, year, poster, overview, genres, err := s.fetchMeta(ctx, r.tmdbID, r.mediaType)
+		title, year, poster, overview, credits, genres, err := s.fetchMeta(ctx, r.tmdbID, r.mediaType)
 		if err != nil {
 			s.logger().Warn("metadata fetch failed; will retry next sync",
 				"tmdbId", r.tmdbID, "type", r.mediaType, "error", err)
 			continue
 		}
+		// NULL means "not processed"; empty string means "processed, nothing
+		// there" — only NULL triggers a refetch, so legitimately-empty fields
+		// don't cause an endless refetch loop.
 		_, err = s.DB.ExecContext(ctx, `
-			UPDATE media SET title = ?, year = ?, poster_path = ?, overview = ?, genres = ?, meta_synced_at = ?
-			WHERE id = ?`, title, year, nullIfEmpty(poster), nullIfEmpty(overview), mustJSON(genres), ts, r.id)
+			UPDATE media SET title = ?, year = ?, poster_path = ?, overview = ?, credits = ?, genres = ?, meta_synced_at = ?
+			WHERE id = ?`, title, year, nullIfEmpty(poster), overview, credits, mustJSON(genres), ts, r.id)
 		if err != nil {
 			s.logger().Error("update metadata", "error", err, "mediaId", r.id)
 			continue
@@ -346,19 +349,62 @@ func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
 	return updated
 }
 
-func (s *Syncer) fetchMeta(ctx context.Context, tmdbID int, mediaType string) (title string, year int, poster string, overview string, genres []string, err error) {
+// storedCredits is the JSON shape saved in media.credits.
+type storedCredits struct {
+	Cast     []string `json:"cast,omitempty"`
+	Director string   `json:"director,omitempty"`
+	Creators []string `json:"creators,omitempty"`
+}
+
+func topCastNames(cast []seerr.CreditPerson, n int) []string {
+	sorted := make([]seerr.CreditPerson, len(cast))
+	copy(sorted, cast)
+	for i := 1; i < len(sorted); i++ { // insertion sort by Order
+		for j := i; j > 0 && sorted[j].Order < sorted[j-1].Order; j-- {
+			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
+		}
+	}
+	out := make([]string, 0, n)
+	for _, p := range sorted {
+		if p.Name == "" {
+			continue
+		}
+		out = append(out, p.Name)
+		if len(out) == n {
+			break
+		}
+	}
+	return out
+}
+
+func (s *Syncer) fetchMeta(ctx context.Context, tmdbID int, mediaType string) (title string, year int, poster string, overview string, credits string, genres []string, err error) {
 	if mediaType == "movie" {
 		m, err := s.Client.Movie(ctx, tmdbID)
 		if err != nil {
-			return "", 0, "", "", nil, err
+			return "", 0, "", "", "", nil, err
 		}
-		return m.Title, yearOf(m.ReleaseDate), m.PosterPath, m.Overview, genreNames(m.Genres), nil
+		sc := storedCredits{Cast: topCastNames(m.Credits.Cast, 5)}
+		for _, p := range m.Credits.Crew {
+			if p.Job == "Director" && p.Name != "" {
+				sc.Director = p.Name
+				break
+			}
+		}
+		cj, _ := json.Marshal(sc)
+		return m.Title, yearOf(m.ReleaseDate), m.PosterPath, m.Overview, string(cj), genreNames(m.Genres), nil
 	}
 	v, err := s.Client.TV(ctx, tmdbID)
 	if err != nil {
-		return "", 0, "", "", nil, err
+		return "", 0, "", "", "", nil, err
 	}
-	return v.Name, yearOf(v.FirstAirDate), v.PosterPath, v.Overview, genreNames(v.Genres), nil
+	sc := storedCredits{Cast: topCastNames(v.Credits.Cast, 5)}
+	for _, c := range v.CreatedBy {
+		if c.Name != "" {
+			sc.Creators = append(sc.Creators, c.Name)
+		}
+	}
+	cj, _ := json.Marshal(sc)
+	return v.Name, yearOf(v.FirstAirDate), v.PosterPath, v.Overview, string(cj), genreNames(v.Genres), nil
 }
 
 func yearOf(date string) int {
