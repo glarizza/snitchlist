@@ -9,15 +9,15 @@
     {{if .Year}} · {{.Year}}{{end}}
   </p>
   <h2>{{.Title}}</h2>
+  <p><button class="hint" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
+     hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
+     <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
+  <div id="about"></div>
   <p class="meta">Who requested this?</p>
   <div id="options" class="options">
     {{template "option-list" .}}
     {{template "hint-buttons" .}}
   </div>
-  <p><button class="hint" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
-     hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
-     <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
-  <div id="about"></div>
 </div>
 
 {{define "option-list"}}
