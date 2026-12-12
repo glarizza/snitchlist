@@ -46,7 +46,8 @@ type Round struct {
 	AnswerUserID int
 }
 
-// Reveal is shown after a guess.
+// Reveal is shown after a guess. Media fields stay visible so players know
+// what they were guessing about (post-guess, so no D13 concern).
 type Reveal struct {
 	Correct       bool
 	Answer        Option
@@ -56,6 +57,10 @@ type Reveal struct {
 	Streak        int
 	TotalPoints   int
 	OthersCorrect int
+	Title         string
+	Year          int
+	MediaType     string
+	PosterPath    string
 }
 
 // Game runs rounds against the SQLite store.
@@ -421,10 +426,18 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessUserID i
 		Streak:      streak,
 		TotalPoints: g.totalPoints(ctx, playerID),
 	}
-	reveal.Answer, _ = g.userOption(ctx, answerUserID)
-	if at, err := g.firstRequestedAt(ctx, mediaID); err == nil {
+	var firstRequested, title, mediaType, poster string
+	var year sql.NullInt64
+	_ = g.DB.QueryRowContext(ctx, `SELECT first_requested_at, title,
+	       COALESCE(year,0), media_type, COALESCE(poster_path,'')
+	       FROM eligible_media WHERE media_id = ?`, mediaID).
+		Scan(&firstRequested, &title, &year, &mediaType, &poster)
+	if at, err := time.Parse(time.RFC3339, firstRequested); err == nil {
 		reveal.RequestedAt = at
 	}
+	reveal.Title, reveal.MediaType, reveal.PosterPath = title, mediaType, poster
+	reveal.Year = int(year.Int64)
+	reveal.Answer, _ = g.userOption(ctx, answerUserID)
 	reveal.CoRequesters = g.coRequesters(ctx, mediaID, answerUserID)
 	var others int
 	_ = g.DB.QueryRowContext(ctx, `
@@ -473,16 +486,6 @@ func (g *Game) userOption(ctx context.Context, userID int) (Option, error) {
 		`SELECT id, display_name, COALESCE(avatar_url,'') FROM users WHERE id = ?`, userID).
 		Scan(&o.UserID, &o.DisplayName, &o.AvatarURL)
 	return o, err
-}
-
-func (g *Game) firstRequestedAt(ctx context.Context, mediaID int) (time.Time, error) {
-	var s string
-	err := g.DB.QueryRowContext(ctx,
-		`SELECT first_requested_at FROM eligible_media WHERE media_id = ?`, mediaID).Scan(&s)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return time.Parse(time.RFC3339, s)
 }
 
 // coRequesters lists other requesters of the same item (design doc §6.3).

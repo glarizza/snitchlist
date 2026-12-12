@@ -191,6 +191,10 @@ func TestGuessFlowAndReveal(t *testing.T) {
 	if !strings.Contains(body, name) {
 		t.Errorf("reveal missing answer name %q: %s", name, body)
 	}
+	// Playtest feedback: the reveal must keep showing what was guessed about.
+	if !strings.Contains(body, "<h2>") || !strings.Contains(body, "poster") && !strings.Contains(body, "titlecard") {
+		t.Errorf("reveal missing media details: %s", body)
+	}
 	_ = playerID
 }
 

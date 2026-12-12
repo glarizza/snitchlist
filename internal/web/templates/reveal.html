@@ -1,8 +1,18 @@
 <div id="game" class="card">
-  {{if .Correct}}
-    <h2 class="correct">🎉 Correct!</h2>
+  {{if .PosterPath}}
+    <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
   {{else}}
-    <h2 class="wrong">❌ Not quite.</h2>
+    <div class="titlecard">{{.Title}}</div>
+  {{end}}
+  <p class="meta">
+    <span class="badge">{{if eq .MediaType "tv"}}TV{{else}}Movie{{end}}</span>
+    {{if .Year}} · {{.Year}}{{end}}
+  </p>
+  <h2>{{.Title}}</h2>
+  {{if .Correct}}
+    <h3 class="correct">🎉 Correct!</h3>
+  {{else}}
+    <h3 class="wrong">❌ Not quite.</h3>
   {{end}}
   <p>It was <strong>{{.Answer.DisplayName}}</strong>.</p>
   {{with .RequestedLabel}}<p class="meta">{{.}}</p>{{end}}
