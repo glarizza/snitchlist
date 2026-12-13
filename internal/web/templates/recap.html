@@ -4,6 +4,9 @@
     .recap-score div { background: #2c2c2e; border-radius: 10px; padding: 0.6rem; text-align: center; }
     .recap-score b { display: block; font-size: 1.3rem; }
     .recap-score span { color: #999; font-size: 0.8rem; }
+    .recap-score i { display: block; color: #77777c; font-size: 0.72rem; margin-top: 2px; }
+    .recap-matchline { color: #9a9a9e; font-size: 0.85rem; margin: 0.1rem 0 0.7rem; }
+    .recap-sm { color: #8a8a8e; font-size: 0.85rem; }
     .recap-types { list-style: none; padding: 0; margin: 0.5rem 0; }
     .recap-types li { padding: 0.35rem 0; border-bottom: 1px solid #2c2c2e; font-size: 0.95rem; }
     .recap-note { background: #2c2c2e; border-radius: 10px; padding: 0.7rem 0.9rem; margin: 0.7rem 0; font-size: 0.95rem; }
@@ -22,30 +25,24 @@
   </style>
   <h2>🏁 Match #{{.MatchNumber}} complete!</h2>
   <div class="recap-score">
-    <div><b>{{.Points}}</b><span>points</span></div>
-    <div><b>{{.Correct}}/{{.Total}}</b><span>correct</span></div>
-    <div><b>{{.FirstTry}}</b><span>first-try</span></div>
-    <div><b>{{.BestStreak}}</b><span>best streak</span></div>
-    <div><b>{{.Hints}}</b><span>hints used</span></div>
-    <div><b>{{.Target}}</b><span>questions</span></div>
+    <div><b>{{.Career.Asked}}</b><span>questions asked</span><i>{{.Target}} this match</i></div>
+    <div><b>{{.Career.Correct}}</b><span>correct</span><i>{{.Career.CorrectPct}}% all-time</i></div>
+    <div><b>{{.Career.Missed}}</b><span>missed</span><i>{{.Career.MissedPct}}% all-time</i></div>
+    <div><b>{{.Career.FirstTry}}</b><span>first-try</span><i>{{.Career.FirstTryPct}}% all-time</i></div>
+    <div><b>{{.Career.Points}}</b><span>points</span><i>best streak {{.Career.BestStreak}}</i></div>
+    <div><b>{{.Career.Matches}}</b><span>matches</span><i>≈{{.Career.AvgPoints}} pts/match</i></div>
   </div>
-  <div class="recap-career">
-    📈 <strong>Career</strong> — {{.Career.Matches}} {{if eq .Career.Matches 1}}match{{else}}matches{{end}}
-    · {{.Career.Points}} pts · best streak {{.Career.BestStreak}}
-    {{if .Career.Types}}
-    <div class="chips">
-      {{range .Career.Types}}<span class="chip chip-{{.Slug}}">{{.Label}} {{.AllPct}}%</span>{{end}}
-    </div>
-    {{end}}
-  </div>
+  <p class="recap-matchline">This match: <strong>{{.Points}}</strong> pts ·
+    {{.Correct}}/{{.Total}} correct · {{.FirstTry}} first-try · best streak {{.BestStreak}} ·
+    {{.Hints}} hints</p>
   {{if .Types}}
   <h3>By question type</h3>
   <ul class="recap-types">
     {{range .Types}}
     <li>
       <span class="chip chip-{{.Slug}}">{{.Label}}</span>
-      {{if gt .MatchTotal 0}}<strong>{{.MatchCorrect}}/{{.MatchTotal}}</strong> this match ({{.MatchPct}}%){{end}}
-      {{if ge .AllTotal 10}} · all-time {{.AllPct}}%{{end}}
+      <strong>{{.AllCorrect}}/{{.AllTotal}}</strong> all-time ({{.AllPct}}%)
+      {{if gt .MatchTotal 0}}<span class="recap-sm">· {{.MatchCorrect}}/{{.MatchTotal}} this match</span>{{end}}
     </li>
     {{end}}
   </ul>

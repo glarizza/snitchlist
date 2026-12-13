@@ -182,7 +182,11 @@ type CareerTypeRow struct {
 // rounds (every match plus legacy untagged rounds).
 type Career struct {
 	Matches, Points, BestStreak int
-	Types                       []CareerTypeRow
+	// All-time counts drive the recap's big count-first tiles; the
+	// percentages are precomputed for the template (no arithmetic there).
+	Asked, Correct, Missed, FirstTry              int
+	CorrectPct, MissedPct, FirstTryPct, AvgPoints int
+	Types                                         []CareerTypeRow
 }
 
 // RecapPeer is the "who are you most like?" result.
@@ -370,6 +374,7 @@ func (g *Game) career(ctx context.Context, playerID int) (Career, error) {
 	type acc struct{ correct, total int }
 	byType := map[string]*acc{}
 	streak, best := 0, 0
+	asked, correctN, firstTryN := 0, 0, 0
 	for rows.Next() {
 		var qt string
 		var correct, attempts int
@@ -383,10 +388,13 @@ func (g *Game) career(ctx context.Context, playerID int) (Career, error) {
 			byType[qt] = a
 		}
 		a.total++
+		asked++
 		if correct == 1 {
 			a.correct++
+			correctN++
 		}
 		if correct == 1 && attempts == 1 {
+			firstTryN++
 			streak++
 			if streak > best {
 				best = streak
@@ -400,6 +408,15 @@ func (g *Game) career(ctx context.Context, playerID int) (Career, error) {
 		return Career{}, err
 	}
 	c.BestStreak = best
+	c.Asked, c.Correct, c.Missed, c.FirstTry = asked, correctN, asked-correctN, firstTryN
+	if asked > 0 {
+		c.CorrectPct = int(math.Round(100 * float64(correctN) / float64(asked)))
+		c.MissedPct = 100 - c.CorrectPct
+		c.FirstTryPct = int(math.Round(100 * float64(firstTryN) / float64(asked)))
+	}
+	if c.Matches > 0 {
+		c.AvgPoints = c.Points / c.Matches
+	}
 	for _, qt := range recapTypeOrder {
 		a := byType[qt]
 		if a == nil || a.total == 0 {

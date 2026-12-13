@@ -1114,6 +1114,15 @@ func TestRecapCareerStrip(t *testing.T) {
 	if r.Career.Matches != 2 || r.Career.Points != 450 || r.Career.BestStreak != 2 {
 		t.Errorf("career = %+v, want 2 matches / 450 pts / streak 2", r.Career)
 	}
+	// Count-first all-time tiles: 7 rounds asked, 5 correct, 2 missed,
+	// 4 first-try; percentages rounded; average points per match.
+	if r.Career.Asked != 7 || r.Career.Correct != 5 || r.Career.Missed != 2 || r.Career.FirstTry != 4 {
+		t.Errorf("career counts = %+v, want 7 asked / 5 correct / 2 missed / 4 first-try", r.Career)
+	}
+	if r.Career.CorrectPct != 71 || r.Career.MissedPct != 29 ||
+		r.Career.FirstTryPct != 57 || r.Career.AvgPoints != 225 {
+		t.Errorf("career pcts = %+v, want 71/29/57 and 225 avg pts", r.Career)
+	}
 	var ww, wdw *CareerTypeRow
 	for i := range r.Career.Types {
 		switch r.Career.Types[i].Slug {

@@ -584,7 +584,7 @@ func TestMatchRecapFlow(t *testing.T) {
 		t.Fatalf("recap deal = %d", w.Code)
 	}
 	for _, want := range []string{"Match #1 complete", "Play again", "Did you know", "first-try",
-		"Seen", "Career", "chip-who_watched"} {
+		"Seen", "questions asked", "This match", "all-time", "chip-who_watched"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("recap missing %q", want)
 		}
