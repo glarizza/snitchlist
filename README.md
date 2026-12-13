@@ -82,6 +82,28 @@ The important ones:
 - Admins can reset question history (for fresh playtests) without losing
   users, custom display names, or watch facts.
 
+## Admin
+
+Admins reach the admin screen: per-user opt-out, display-name overrides,
+question-history resets, sync triggers, and promoting game admins.
+
+There are three ways a user becomes an admin:
+
+1. **Seerr admin bit** — sync marks `is_admin` for every Seerr user who has
+   the administrator permission, on every sync.
+2. **`ADMIN_SEERR_IDS` env** — comma-separated Seerr user ids treated as
+   admin regardless of the Seerr bit. This is the bootstrap hatch: a fresh
+   install has no game admin yet and (often) no Seerr admin bit either,
+   so nobody can promote anybody until one of these ids exists. Set it in
+   `.env` before the first boot (or add it and restart), then — if you
+   prefer — remove it again once a game admin has been promoted in the UI.
+3. **Game admin flag** — an existing admin promotes someone from the admin
+   screen (D20 delegation); that survives syncs and needs no env.
+
+Without any of the three on a fresh database there is no admin at all, and
+the admin screen stays closed to everyone — by design, but annoying enough
+that the env hatch is the documented first-boot path.
+
 ## Releases
 
 Tags matching `vX.Y.Z` run in GitHub Actions: [goreleaser](https://goreleaser.com/)
