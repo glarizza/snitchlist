@@ -4,5 +4,5 @@
   {{else}}
     <h3 class="wrong">🎁 Bonus: no luck.</h3>
   {{end}}
-  <p>It was <strong>{{range $i, $n := .AnswerNames}}{{if $i}}, {{end}}{{$n}}{{end}}</strong>.</p>
+  <p>It was <strong>{{joinNames .AnswerNames}}</strong>.</p>
 </div>

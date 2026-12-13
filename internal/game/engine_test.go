@@ -1,6 +1,7 @@
 package game
 
 import (
+	"strings"
 	"context"
 	"database/sql"
 	"math/rand"
@@ -540,5 +541,51 @@ func TestUnapprovedUsersRemainInPool(t *testing.T) {
 	}
 	if len(q.Options) < 2 {
 		t.Errorf("options = %d, want a full set", len(q.Options))
+	}
+}
+
+// Titles without fetched metadata must never surface as options (playtest:
+// a blank clickable choice). The old eligible_media view had this rule;
+// the engine's pool queries must too.
+func TestPoolSkipsMetadataLessMedia(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	// Strip metadata from the title user 1's first watched fact would pick,
+	// and give it a fact of its own; it must not appear anywhere.
+	var bareID int
+	if err := db.QueryRow(`SELECT id FROM media ORDER BY id LIMIT 1`).Scan(&bareID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE media SET meta_synced_at = NULL, title = NULL WHERE id = ?`, bareID); err != nil {
+		t.Fatal(err)
+	}
+	g := newGame(t, db)
+	for i := 0; i < 12; i++ {
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			break
+		}
+		for _, o := range q.Options {
+			if o.Kind == KindMedia && o.ID == bareID {
+				t.Error("metadata-less media surfaced as an option")
+			}
+			if o.DisplayName == "" && o.Kind == KindMedia {
+				t.Error("blank option rendered")
+			}
+		}
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestBonusPromptsAreNotDoubleOrNothing(t *testing.T) {
+	// The bonus is a flat-25 single shot, not a wager — the wording must
+	// not promise "double or nothing" (owner playtest feedback).
+	for _, qt := range []string{QBonusOtherWatch, QBonusOtherTitle, QBonusRequested} {
+		if strings.Contains(bonusPrompt(qt), "double") || strings.Contains(bonusPrompt(qt), "Double") {
+			t.Errorf("bonusPrompt(%s) = %q", qt, bonusPrompt(qt))
+		}
 	}
 }

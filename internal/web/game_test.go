@@ -388,3 +388,36 @@ func TestWrongGuessKeepsContentHeader(t *testing.T) {
 		t.Errorf("wrong-guess fragment lost the content header: %s", body)
 	}
 }
+func TestJoinNamesEnglish(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"Alice"}, "Alice"},
+		{[]string{"Alice", "Bob"}, "Alice and Bob"},
+		{[]string{"Alice", "Bob", "Carol"}, "Alice, Bob, and Carol"},
+		{[]string{"Alice", "Bob", "Carol", "Dave"}, "Alice, Bob, Carol, and Dave"},
+	}
+	for _, c := range cases {
+		if got := joinNames(c.in); got != c.want {
+			t.Errorf("joinNames(%v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestPlayPageLogoLinksHomeAndStartCardRetirable(t *testing.T) {
+	app, _, playerID, token := gameWorld(t)
+	if _, err := app.DB.Exec(
+		`UPDATE users SET notice_ack_at = '2026-12-12T00:00:00Z' WHERE id = ?`, playerID); err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodGet, "/play", token, nil)
+	body := w.Body.String()
+	if !strings.Contains(body, `<a href="/"`) {
+		t.Error("play page logo does not link to the landing page")
+	}
+	if !strings.Contains(body, `id="start-card"`) {
+		t.Error("play page start card missing its id (app.js retires it after the first round)")
+	}
+}

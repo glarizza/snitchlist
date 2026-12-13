@@ -221,6 +221,7 @@ func (g *Game) titlesWatchedBy(ctx context.Context, userID int) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT uw.media_id FROM user_watched uw
 		JOIN users u ON u.id = uw.user_id
+		JOIN media m ON m.id = uw.media_id AND m.meta_synced_at IS NOT NULL
 		WHERE uw.user_id = ? AND uw.watched = 1
 		  AND u.deleted = 0 AND u.opted_out = 0
 		ORDER BY uw.media_id`, userID)
@@ -244,7 +245,8 @@ func (g *Game) titlesWatchedBy(ctx context.Context, userID int) ([]int, error) {
 func (g *Game) eligibleTitles(ctx context.Context, playerID int) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT m.id FROM media m
-		WHERE EXISTS (
+		WHERE m.meta_synced_at IS NOT NULL
+		  AND EXISTS (
 			SELECT 1 FROM user_watched uw JOIN users u ON u.id = uw.user_id
 			WHERE uw.media_id = m.id AND uw.watched = 1
 			  AND u.deleted = 0 AND u.opted_out = 0)
@@ -270,7 +272,8 @@ func (g *Game) eligibleTitles(ctx context.Context, playerID int) ([]int, error) 
 func (g *Game) unwatchedTitlesBy(ctx context.Context, userID int, limit int) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT m.id FROM media m
-		WHERE m.id NOT IN (SELECT media_id FROM user_watched WHERE user_id = ?)
+		WHERE m.meta_synced_at IS NOT NULL
+		  AND m.id NOT IN (SELECT media_id FROM user_watched WHERE user_id = ?)
 		ORDER BY RANDOM() LIMIT ?`, userID, limit)
 	if err != nil {
 		return nil, err
@@ -297,7 +300,8 @@ func (g *Game) structureAvailable(ctx context.Context, qt string) bool {
 		var n int
 		_ = g.DB.QueryRowContext(ctx, `
 			SELECT count(*) FROM media m
-			WHERE EXISTS (SELECT 1 FROM user_watched uw JOIN users u ON u.id = uw.user_id
+			WHERE m.meta_synced_at IS NOT NULL
+			  AND EXISTS (SELECT 1 FROM user_watched uw JOIN users u ON u.id = uw.user_id
 			              WHERE uw.media_id = m.id AND uw.watched = 1
 			                AND u.deleted = 0 AND u.opted_out = 0)`).Scan(&n)
 		return n > 0
@@ -517,6 +521,7 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID int) (Question, 
 	err := g.DB.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT uw.media_id FROM user_watched uw
 		JOIN users u ON u.id = uw.user_id
+		JOIN media m ON m.id = uw.media_id AND m.meta_synced_at IS NOT NULL
 		WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0
 		GROUP BY uw.media_id
 		HAVING count(DISTINCT uw.user_id) >= %d
@@ -909,9 +914,9 @@ func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt str
 func bonusPrompt(qt string) string {
 	switch qt {
 	case QBonusOtherWatch:
-		return "Double or nothing — who was the OTHER person who watched this?"
+		return "Bonus — who was the OTHER person who watched this?"
 	case QBonusOtherTitle:
-		return "Double or nothing — which OTHER title did they watch?"
+		return "Bonus — which OTHER title did they watch?"
 	default:
 		return "Bonus — who requested this?"
 	}

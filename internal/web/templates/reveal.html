@@ -16,7 +16,7 @@
   {{else}}
     <h3 class="wrong">❌ Not quite.</h3>
   {{end}}
-  <p>It was <strong>{{range $i, $n := .AnswerNames}}{{if $i}}, {{end}}{{$n}}{{end}}</strong>.</p>
+  <p>It was <strong>{{joinNames .AnswerNames}}</strong>.</p>
   {{if gt .WatchedBy 0}}
     <p class="meta">📺 Watched by {{.WatchedBy}} people.</p>
   {{else if .HasMedia}}

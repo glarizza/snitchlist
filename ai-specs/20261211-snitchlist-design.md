@@ -956,3 +956,19 @@ sync itself is the approval.
 Guess Who" — decide the public name), sanitize repo + README + tests
 (`example.com` domain, real names, tokens, Seerr/Tautulli URLs →
 placeholders), then close this doc and switch to per-issue work.
+- **2026-12-13 — Playtest bugfix batch + DB moved to a named volume
+  (v0.3.1).** Playtest findings fixed: (1) blank clickable option — the
+  engine's pool queries now exclude media without fetched metadata
+  (`meta_synced_at IS NOT NULL`), the rule the old eligible_media view had;
+  (2) "Double or nothing" renamed to "Bonus —" (the flat-25 single shot is
+  not a wager); (3) the start-menu Play card is retired by app.js once a
+  round lands in #game; (4) the SnitchList logo links to the landing page;
+  (5) multi-answer reveals use readable English ("A and B", "A, B, and C").
+  **Infrastructure:** `data/` moves from a host bind mount to the named
+  volume `snitchlist-data`. Root cause of BOTH DB-corruption incidents
+  (zeroed file; "malformed" while the app was healthy) is the VirtioFS
+  bind-mount sharing layer showing the host and container different bytes
+  for the same file — an unsupported SQLite topology. The named volume
+  lives on the VM disk with real POSIX semantics; D3 (local, never NFS)
+  still holds. Backup snapshots deferred until an official deployment
+  exists (owner: local dev DBs "are made to be trashed").

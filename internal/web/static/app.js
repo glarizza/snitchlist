@@ -11,6 +11,15 @@
     }
   });
 
+  // Once a question lands in #game, the start menu's Play card is retired
+  // (playtest feedback: it lingered above the choices).
+  document.addEventListener("htmx:afterSwap", function (e) {
+    if (e.detail.target && e.detail.target.id === "game") {
+      var card = document.getElementById("start-card");
+      if (card && card.parentNode) card.parentNode.removeChild(card);
+    }
+  });
+
   // Destructive forms ask for confirmation via data-confirm instead of an
   // inline onsubmit attribute (CSP-friendly).
   document.addEventListener("submit", function (e) {

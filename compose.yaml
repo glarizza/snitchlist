@@ -9,7 +9,14 @@ services:
       # tunnel (cloudflared dials 127.0.0.1), never directly (M6 hardening).
       - "127.0.0.1:8080:8080"
     volumes:
-      - ./data:/data # local disk only — never NFS (design doc D3)
+      # Named volume, NOT a host bind mount. Two DB-corruption incidents
+      # (2026-12-12/13) traced to the VirtioFS bind-mount sharing layer:
+      # the container and the host saw different bytes for the same file
+      # (once zeroed, once "malformed" while the app was healthy). The
+      # named volume lives on the VM's virtual disk with real POSIX
+      # semantics — D3's "local volume, never NFS" still holds. Inspect
+      # with: docker run --rm -v snitchlist_snitchlist-data:/data alpine ls /data
+      - snitchlist-data:/data
     restart: unless-stopped
     # ---- RCE blast-radius containment (M6 hardening) ----
     # Distroless static binary (no shell, no libc, no package manager) +
@@ -39,3 +46,6 @@ services:
       context: .
       target: test
     profiles: ["test"] # run via: docker compose run --rm test
+
+volumes:
+  snitchlist-data:

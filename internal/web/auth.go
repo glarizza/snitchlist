@@ -1,6 +1,7 @@
 package web
 
 import (
+	"strings"
 	"context"
 	"database/sql"
 	"embed"
@@ -70,7 +71,8 @@ type App struct {
 // NewApp parses templates and loads (or creates) the stable Plex client ID.
 func NewApp(db *sql.DB, plex plexauth.Service, appURL string, log *slog.Logger) (*App, error) {
 	tmpl, err := template.New("snitchlist").Funcs(template.FuncMap{
-		"add": func(a, b int) int { return a + b },
+		"add":       func(a, b int) int { return a + b },
+		"joinNames": joinNames,
 		// appVersion renders the build identity line in the footer/settings
 		// (design doc ai-specs/20261212-snitchlist-versioning.md §2.4).
 		"appVersion": version.Footer,
@@ -321,4 +323,21 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, name string, data a
 func (a *App) renderError(w http.ResponseWriter, r *http.Request, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	a.Tmpl.ExecuteTemplate(w, "error.html", map[string]string{"Message": msg}) //nolint:errcheck
+}
+
+
+// joinNames renders a name list in readable English: "A", "A and B",
+// "A, B, and c" (Oxford comma for three or more). Deliberately simple —
+// no grammar engine, just legible lists (owner playtest feedback).
+func joinNames(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	case 2:
+		return names[0] + " and " + names[1]
+	default:
+		return strings.Join(names[:len(names)-1], ", ") + ", and " + names[len(names)-1]
+	}
 }
