@@ -84,10 +84,12 @@ The important ones:
 
 ## Releases
 
-Tags matching `vX.Y.Z` run [goreleaser](https://goreleaser.com/) in GitHub
-Actions: release binaries plus multi-architecture containers published to the
-GitHub Container Registry as `ghcr.io/glarizza/snitchlist:vX.Y.Z` (and
-`:latest`). `compose.release.yaml` runs exactly one of those tags.
+Tags matching `vX.Y.Z` run in GitHub Actions: [goreleaser](https://goreleaser.com/)
+publishes release binaries, and Docker build-push-action publishes the
+multi-architecture container to the GitHub Container Registry as
+`ghcr.io/glarizza/snitchlist:vX.Y.Z` (and `:latest`). `compose.release.yaml`
+runs exactly one of those tags. (GHCR packages start private — flip the
+package to public once in the repo's Packages settings.)
 
 ## License
 

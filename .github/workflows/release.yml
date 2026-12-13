@@ -31,3 +31,21 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The container: multi-arch build against the real repo context (the
+      # same source-building Dockerfile `make docker-build` uses), stamped
+      # with the version-less tag so /healthz matches local builds.
+      - id: ver
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/glarizza/snitchlist:${{ github.ref_name }}
+            ghcr.io/glarizza/snitchlist:latest
+          build-args: |
+            VERSION=${{ steps.ver.outputs.version }}
+            GITCOMMIT=${{ github.sha }}
+            GITBRANCH=${{ github.ref_name }}
+            BUILD=release

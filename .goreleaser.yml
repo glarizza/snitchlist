@@ -32,25 +32,10 @@ archives:
     formats:
       - tar.gz
 
-# Docker (v2) schema: one buildx invocation builds every platform and pushes
-# the tagged multi-arch manifest in the same step. The Dockerfile reads
-# TARGETOS/TARGETARCH from buildx and stamps OCI labels from the build args.
-dockers_v2:
-  - id: snitchlist
-    dockerfile: Dockerfile
-    images:
-      - ghcr.io/glarizza/snitchlist
-    tags:
-      - "{{ .Version }}"
-      - latest
-    platforms:
-      - linux/amd64
-      - linux/arm64
-    build_args:
-      VERSION: "{{ .Version }}"
-      GITCOMMIT: "{{ .FullCommit }}"
-      GITBRANCH: "{{ .Tag }}"
-      BUILD: release
+# NOTE: no dockers_v2 section here. goreleaser builds its own ephemeral docker
+# context (Dockerfile + prebuilt binaries only), which our source-building
+# Dockerfile cannot consume. The container is published by the workflow with
+# docker/build-push-action against the real repo context instead.
 
 release:
   github:
