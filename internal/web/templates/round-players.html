@@ -15,7 +15,11 @@
        <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
     <div id="about"></div>
   {{end}}
-  <p class="meta"><strong>{{.Prompt}}</strong></p>
+  {{if .Negative}}
+  <p style="color:#ff7b72;font-weight:700;font-size:1.05rem;margin:0.6rem 0;">🚫 {{.Prompt}}</p>
+  {{else}}
+  <p style="color:#7ee787;font-weight:700;font-size:1.05rem;margin:0.6rem 0;">✅ {{.Prompt}}</p>
+  {{end}}
   <div id="options" class="options">
     {{range .Options}}
       <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"

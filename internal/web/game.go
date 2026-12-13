@@ -89,6 +89,10 @@ type roundView struct {
 	Type            string
 	Kind            string // "players" | "titles"
 	Prompt          string
+	// Negative marks the inverted question ("who DIDN'T watch…") so the
+	// UI can cue it in red — it reads differently from every other
+	// question and players should notice the switch instantly (playtest).
+	Negative        bool
 	HasMedia        bool
 	Title           string
 	Year            int
@@ -108,6 +112,7 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 		v.Kind, v.Prompt = "players", "Who watched this?"
 	case game.QWhoDidntWatch:
 		v.Kind, v.Prompt = "players", "Who DIDN'T watch this?"
+		v.Negative = true
 	case game.QWhichWatched:
 		v.Kind = "titles"
 		var name string

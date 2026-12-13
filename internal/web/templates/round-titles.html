@@ -1,6 +1,6 @@
 <div id="game" class="card">
   <p>🕵️ <strong>{{.FeaturedName}}</strong> has been watching things…</p>
-  <p class="meta"><strong>{{.Prompt}}</strong></p>
+  <p style="color:#7ee787;font-weight:700;font-size:1.05rem;margin:0.6rem 0;">✅ {{.Prompt}}</p>
   <div id="options" class="options">
     {{range .Options}}
       <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"

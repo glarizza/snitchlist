@@ -421,3 +421,37 @@ func TestPlayPageLogoLinksHomeAndStartCardRetirable(t *testing.T) {
 		t.Error("play page start card missing its id (app.js retires it after the first round)")
 	}
 }
+
+func TestNegativeQuestionCued(t *testing.T) {
+	app, _, _, _ := gameWorld(t)
+	// The inverted question is flagged for the red cue; positive ones are not.
+	neg := app.buildRoundView(httptest.NewRequest(http.MethodGet, "/", nil),
+		game.Question{Type: game.QWhoDidntWatch})
+	if !neg.Negative {
+		t.Error("who_didnt_watch not flagged negative")
+	}
+	pos := app.buildRoundView(httptest.NewRequest(http.MethodGet, "/", nil),
+		game.Question{Type: game.QWhoWatched})
+	if pos.Negative {
+		t.Error("who_watched flagged negative")
+	}
+	// The template renders the red color for negative questions.
+	w := httptest.NewRecorder()
+	if err := app.Tmpl.ExecuteTemplate(w, "round-players.html",
+		roundView{RoundID: 1, Kind: "players", Prompt: "Who DIDN'T watch this?", Negative: true,
+			Options: []game.Option{{ID: 1, Kind: game.KindUser, DisplayName: "Alice"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(w.Body.String(), "#ff7b72") {
+		t.Error("negative question prompt is not red")
+	}
+	w = httptest.NewRecorder()
+	if err := app.Tmpl.ExecuteTemplate(w, "round-players.html",
+		roundView{RoundID: 1, Kind: "players", Prompt: "Who watched this?",
+			Options: []game.Option{{ID: 1, Kind: game.KindUser, DisplayName: "Alice"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(w.Body.String(), "#7ee787") {
+		t.Error("positive question prompt is not green")
+	}
+}
