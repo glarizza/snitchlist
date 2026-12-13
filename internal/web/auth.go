@@ -18,6 +18,7 @@ import (
 	"github.com/glarizza/snitchlist/internal/privacy"
 	"github.com/glarizza/snitchlist/internal/seerr"
 	"github.com/glarizza/snitchlist/internal/store"
+	"github.com/glarizza/snitchlist/internal/version"
 )
 
 //go:embed templates/*.html
@@ -72,6 +73,9 @@ type App struct {
 func NewApp(db *sql.DB, plex plexauth.Service, appURL string, log *slog.Logger) (*App, error) {
 	tmpl, err := template.New("snitchlist").Funcs(template.FuncMap{
 		"add": func(a, b int) int { return a + b },
+		// appVersion renders the build identity line in the footer/settings
+		// (design doc ai-specs/20261212-snitchlist-versioning.md §2.4).
+		"appVersion": version.Footer,
 	}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err

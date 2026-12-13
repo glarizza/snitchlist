@@ -73,7 +73,12 @@
       </form>
     </div>
     {{if .IsAdmin}}<p><a href="/admin">Admin</a></p>{{end}}
+    <div class="card">
+      <h2>About this server</h2>
+      <p class="muted">{{appVersion}}</p>
+    </div>
     <p><a href="/play">← Back to the game</a></p>
   </div>
+    {{template "footer" .}}
 </body>
 </html>

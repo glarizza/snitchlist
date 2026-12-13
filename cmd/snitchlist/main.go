@@ -23,6 +23,7 @@ import (
 	"github.com/glarizza/snitchlist/internal/store"
 	"github.com/glarizza/snitchlist/internal/sync"
 	"github.com/glarizza/snitchlist/internal/tautulli"
+	"github.com/glarizza/snitchlist/internal/version"
 	"github.com/glarizza/snitchlist/internal/watchsync"
 	"github.com/glarizza/snitchlist/internal/web"
 )
@@ -75,6 +76,9 @@ func run() error {
 		return fmt.Errorf("LOG_LEVEL: %w", err)
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+	// First line out the door is always the build identity (version, commit,
+	// branch, mode) — the ops trail for "what is actually deployed".
+	log.Info(version.Short())
 
 	db, err := store.Open(filepath.Join(cfg.DataDir, "snitchlist.db"))
 	if err != nil {

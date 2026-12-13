@@ -671,6 +671,21 @@ this design doc in favor of individual issues.
   fragments shows it via `POST /round/{id}/about` — stored text first, live
   Seerr fetch with a spinner when missing, TMDB page link as the last
   fallback. No requester data in the fragment (tests pin it).
+- **2026-12-12 — Versioning shipped (v0.1.0).** See
+  `ai-specs/20261212-snitchlist-versioning.md`. `VERSION` file (bare semver)
+  is the human source; `internal/version` holds five ldflags-stampable vars
+  (Version/GitCommit/GitBranch/BuildDate/Build-mode). `make build` and
+  `make docker-build` stamp (mode `dev`); bare `go build` stays honestly
+  un-stamped. Discovery: footer partial on every full page + Settings
+  "About this server" card (release shows clean `vX.Y.Z · release`, dev
+  builds show branch @ commit + date), startup log line, and a `version`
+  field in `/healthz`. `make docker-build` tags the immutable artifact
+  `snitchlist:v$(VERSION)` (plus `:local`); `compose.release.yaml` fetches by
+  version (`SNITCHLIST_VERSION` in `.env`) and never builds. Semver
+  discipline: minor per feature, patch per fix, bumped in the same commit
+  (`make version-minor|patch|major`). No CLI version surface (server, not a
+  CLI). Phase 2 (next): GitHub repo + goreleaser + GitHub Actions publishing
+  a docker image per tag.
 
 ## 18. Addendum (2026-12-11, DRAFT — pending the owner approval)
 

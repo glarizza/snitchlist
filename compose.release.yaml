@@ -1,0 +1,17 @@
+# Fetch-by-version override (design doc ai-specs/20261212-snitchlist-versioning.md §2.5).
+#
+# This override has NO build: section — it never builds or stamps anything;
+# it only RUNS a version you name. The image is the immutable artifact built
+# (and stamped) by `make docker-build`, which tags it snitchlist:v$(VERSION).
+#
+# Usage (SNITCHLIST_VERSION lives in .env, e.g. SNITCHLIST_VERSION=v0.1.0 —
+# the value INCLUDES the `v` prefix, matching the image tag):
+#
+#   make docker-build                                      # build + stamp the artifact
+#   docker compose -f compose.yaml -f compose.release.yaml up -d   # run BY version
+#
+# Phase 2 (CI): the image reference below is the only line that changes when
+# releases move to a registry — ghcr.io/glarizza/snitchlist:${SNITCHLIST_VERSION}.
+services:
+  app:
+    image: snitchlist:${SNITCHLIST_VERSION:?set SNITCHLIST_VERSION in .env (e.g. v0.1.0)}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/glarizza/snitchlist/internal/store"
+	"github.com/glarizza/snitchlist/internal/version"
 )
 
 // Healthz reports liveness and sync status.
@@ -21,12 +22,13 @@ func Healthz(db *sql.DB) http.HandlerFunc {
 			Media    int `json:"media"`
 		}
 		resp := struct {
-			OK          bool    `json:"ok"`
-			Reason      string  `json:"reason,omitempty"`
-			LastSyncOK  string  `json:"lastSyncOkAt,omitempty"`
-			LastAttempt string  `json:"lastSyncAttemptAt,omitempty"`
+			OK          bool   `json:"ok"`
+			Reason      string `json:"reason,omitempty"`
+			Version     string `json:"version"`
+			LastSyncOK  string `json:"lastSyncOkAt,omitempty"`
+			LastAttempt string `json:"lastSyncAttemptAt,omitempty"`
 			Counts      *counts `json:"counts,omitempty"`
-		}{}
+		}{Version: version.Short()}
 
 		if err := db.PingContext(r.Context()); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
