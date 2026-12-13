@@ -595,8 +595,17 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID int) (Question, 
 
 // insertQuestion stores a round and returns it. Main questions allow
 // maxGuesses() attempts; bonus questions are single-shot.
+//
+// Options are shuffled server-side before storage: builders place the
+// answer first (convenient, and dedupe-safe), but the player must never
+// see that ordering — "the correct answer is always choice 1" was a
+// playtest-reported dead giveaway. (Design doc §6.4 always required this;
+// the engine rewrite initially dropped it.)
 func (g *Game) insertQuestion(ctx context.Context, playerID int, qt string,
 	mediaID, userID int, optionIDs, answerIDs []int) (Question, error) {
+	g.rand().Shuffle(len(optionIDs), func(i, j int) {
+		optionIDs[i], optionIDs[j] = optionIDs[j], optionIDs[i]
+	})
 	optsJSON, _ := json.Marshal(optionIDs)
 	ansJSON, _ := json.Marshal(answerIDs)
 	maxAttempts := g.maxGuesses()

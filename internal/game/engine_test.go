@@ -616,3 +616,39 @@ func TestDuplicateMediaOptionsDeduped(t *testing.T) {
 		t.Errorf("different-year options = %d, want 2", len(opts))
 	}
 }
+
+// The correct answer must NOT sit in a fixed position (playtest: "the
+// correct answer is ALWAYS the first choice"). Across many rounds the
+// answer's index must vary.
+func TestAnswerPositionIsRandomized(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	g := newGame(t, db)
+	ctx := context.Background()
+	positions := map[int]int{}
+	for i := 0; i < 30; i++ {
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			break
+		}
+		ansSet := map[int]bool{}
+		for _, a := range q.AnswerIDs {
+			ansSet[a] = true
+		}
+		for idx, o := range q.Options {
+			if ansSet[o.ID] {
+				positions[idx]++
+				break
+			}
+		}
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(positions) < 3 {
+		t.Errorf("answer positions seen: %v — not randomized", positions)
+	}
+	if positions[0] > 15 {
+		t.Errorf("answer at position 0 in %d/30 rounds — biased", positions[0])
+	}
+}
