@@ -357,7 +357,7 @@ func TestFingerprintShowsAnotherWatchedTitle(t *testing.T) {
 
 // ---------------------------------------------------------------- bonus ----
 
-func TestBonusRequestedAfterReveal(t *testing.T) {
+func TestBonusOfferedAfterReveal(t *testing.T) {
 	db := testDB(t)
 	seedGameWorld(t, db, 16, 16)
 	ctx := context.Background()
@@ -401,53 +401,35 @@ func TestBonusRequestedAfterReveal(t *testing.T) {
 	}
 }
 
-func TestBonusOtherWatcherWhenSecondWatcherUnlisted(t *testing.T) {
+func TestMultiWatcherBonusIsOtherTitleNotOtherPerson(t *testing.T) {
+	// The reveal names every correct answer, so an "other watcher" bonus
+	// would be a freebie — retired. Multi-watcher who-watched rounds now
+	// get "what else has <name> watched?" anchored on the correct pick.
 	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
 	ctx := context.Background()
-	// Two users watch only this one movie: W1 lists one, bonus asks for the other.
-	for u := 1; u <= 6; u++ {
-		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
-			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
-		VALUES (1, 101, 'movie', 'Only Movie', 2020, '2026-12-11T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	for _, u := range []int{1, 2} {
-		if _, err := db.Exec(`INSERT INTO user_watched
-			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
-			VALUES (?, 1, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, u); err != nil {
-			t.Fatal(err)
-		}
-	}
 	g := newGame(t, db)
-	q, err := g.NewQuestion(ctx, 1)
-	if err != nil {
-		t.Fatal(err)
+	q := mustQuestion(t, g, 1, QWhoWatched)
+	watchers, _ := g.watchersOf(ctx, q.MediaID)
+	if len(watchers) < 2 {
+		t.Skip("single-watcher world; other-title bonus covered elsewhere")
 	}
-	if q.Type != QWhoWatched {
-		t.Fatalf("type = %s, want who_watched (only structure available)", q.Type)
-	}
-	// Force the options to include exactly one watcher, then verify the bonus
-	// offers the other.
 	res, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := res.Reveal.Bonus
-	if b == nil {
-		t.Skip("bonus nil; options may have included both watchers")
+	if res.Reveal.Bonus == nil {
+		t.Fatal("no bonus offered")
 	}
 	var qt string
-	_ = db.QueryRow(`SELECT question_type FROM rounds WHERE id = ?`, b.RoundID).Scan(&qt)
-	if qt != QBonusOtherWatch {
-		t.Errorf("bonus type = %s, want bonus_other_watcher", qt)
+	db.QueryRow(`SELECT question_type FROM rounds WHERE id = ?`, res.Reveal.Bonus.RoundID).Scan(&qt)
+	if qt != QBonusOtherTitle {
+		t.Errorf("bonus type = %s, want %s (other-person bonus retired)", qt, QBonusOtherTitle)
+	}
+	if !strings.Contains(res.Reveal.Bonus.Prompt, "what else has") {
+		t.Errorf("prompt = %q", res.Reveal.Bonus.Prompt)
 	}
 }
-
-// ---------------------------------------------------------------- flow ----
 
 func TestUnansweredRoundIsReserved(t *testing.T) {
 	db := testDB(t)
@@ -689,7 +671,7 @@ func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
 		correct = 1, points = 100 WHERE id = ?`, main.ID); err != nil {
 		t.Fatal(err)
 	}
-	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true})
+	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}, 0)
 	if b == nil {
 		t.Fatal("no bonus offered for single-watcher round")
 	}
@@ -746,7 +728,7 @@ func TestSingleWatcherSureThingBonusSkipped(t *testing.T) {
 	if _, err := db.Exec(`UPDATE rounds SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
 		t.Fatal(err)
 	}
-	if b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}); b != nil {
+	if b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}, 0); b != nil {
 		t.Errorf("sure-thing bonus offered: %+v", b)
 	}
 }
@@ -784,7 +766,7 @@ func TestSingleWatcherDifferentRequesterKeepsRequestedBonus(t *testing.T) {
 	if _, err := db.Exec(`UPDATE rounds SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
 		t.Fatal(err)
 	}
-	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true})
+	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}, 0)
 	if b == nil {
 		t.Fatal("expected the requester bonus when watcher != requester")
 	}

@@ -824,7 +824,11 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 		}
 		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, true, points, streak)
 		if !isBonus {
-			reveal.Bonus = g.offerBonus(ctx, roundID, playerID, qt, mediaID)
+			anchor := 0
+			if qt == QWhoWatched {
+				anchor = guessID // the correct pick names the bonus anchor
+			}
+			reveal.Bonus = g.offerBonus(ctx, roundID, playerID, qt, mediaID, anchor)
 		}
 		return GuessResult{Final: true, Bonus: isBonus, Reveal: reveal}, nil
 	}
@@ -846,7 +850,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 		}
 		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, false, 0, 0)
 		if !isBonus {
-			reveal.Bonus = g.offerBonus(ctx, roundID, playerID, qt, mediaID)
+			reveal.Bonus = g.offerBonus(ctx, roundID, playerID, qt, mediaID, 0)
 		}
 		return GuessResult{Final: true, Bonus: isBonus, Reveal: reveal}, nil
 	}
@@ -904,8 +908,11 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 }
 
 // offerBonus creates (once) and returns the bonus for a finalized main
-// round, or nil when the data supports none.
-func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt string, mediaID sql.NullInt64) *BonusOffer {
+// round, or nil when the data supports none. bonusAnchor is the user a
+// correct who-watched guess named (0 otherwise): the reveal already lists
+// every correct answer, so any bonus whose answer appears there would be a
+// freebie — bonuses therefore ask about titles the reveal never showed.
+func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt string, mediaID sql.NullInt64, bonusAnchor int) *BonusOffer {
 	var existing int
 	err := g.DB.QueryRowContext(ctx,
 		`SELECT id FROM rounds WHERE bonus_of = ?`, mainRoundID).Scan(&existing)
@@ -929,15 +936,30 @@ func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt str
 			return b
 		}
 	case QWhoWatched:
-		watchers, err := g.watchersOf(ctx, mid)
-		if err == nil && len(watchers) == 1 {
-			// Single watcher: "who requested it?" is a near sure-thing, so
-			// play the genuinely-open question instead — what ELSE has this
-			// person watched? (playtest feedback). Fall back to the
-			// requester bonus only when the watcher didn't request it.
-			if b := g.buildBonusOtherTitleFor(ctx, mainRoundID, playerID, watchers[0], mid); b != nil {
+		// "Who was the OTHER watcher?" is retired: the reveal already
+		// names every correct answer, so it would be a freebie (playtest).
+		// The honest bonus is always "what else has this person watched?"
+		// — anchored on the player's correct pick, else the first answer.
+		if bonusAnchor == 0 {
+			var ansJSON string
+			_ = g.DB.QueryRowContext(ctx,
+				`SELECT answer_ids FROM rounds WHERE id = ?`, mainRoundID).Scan(&ansJSON)
+			var ids []int
+			_ = json.Unmarshal([]byte(ansJSON), &ids)
+			if len(ids) > 0 {
+				bonusAnchor = ids[0]
+			}
+		}
+		if bonusAnchor != 0 {
+			if b := g.buildBonusOtherTitleFor(ctx, mainRoundID, playerID, bonusAnchor, mid); b != nil {
 				return b
 			}
+		}
+		// Fallbacks. Single watcher: the requester bonus is a near
+		// sure-thing, so keep it only when the watcher didn't request it;
+		// with nothing honest left, offer no bonus at all.
+		watchers, err := g.watchersOf(ctx, mid)
+		if err == nil && len(watchers) == 1 {
 			var requester int
 			err := g.DB.QueryRowContext(ctx, `
 				SELECT requested_by FROM requests
@@ -946,10 +968,7 @@ func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt str
 			if err == nil && requester != watchers[0] {
 				return g.buildBonusRequested(ctx, mainRoundID, playerID, mid)
 			}
-			return nil // no honest bonus available
-		}
-		if b := g.buildBonusOtherWatcher(ctx, mainRoundID, playerID, mid); b != nil {
-			return b
+			return nil
 		}
 	}
 	return g.buildBonusRequested(ctx, mainRoundID, playerID, mid)
@@ -964,47 +983,6 @@ func bonusPrompt(qt string) string {
 	default:
 		return "Bonus — who requested this?"
 	}
-}
-
-// buildBonusOtherWatcher: another watcher of the title not already shown on
-// the main round. Returns nil when no such watcher exists.
-func (g *Game) buildBonusOtherWatcher(ctx context.Context, mainRoundID, playerID, mediaID int) *BonusOffer {
-	if mediaID == 0 {
-		return nil
-	}
-	mainOpts := g.roundOptionIDs(ctx, mainRoundID)
-	inMain := map[int]bool{}
-	for _, id := range mainOpts {
-		inMain[id] = true
-	}
-	watchers, err := g.watchersOf(ctx, mediaID)
-	if err != nil {
-		return nil
-	}
-	var candidates []int
-	for _, w := range watchers {
-		if !inMain[w] {
-			candidates = append(candidates, w)
-		}
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	others, err := g.activeUsers(ctx)
-	if err != nil {
-		return nil
-	}
-	ids := append([]int{candidates[0]},
-		g.pickFrom(ctx, others, bonusOptions-1, map[int]bool{candidates[0]: true})...)
-	if len(ids) < 2 {
-		return nil
-	}
-	q, err := g.insertQuestion(ctx, playerID, QBonusOtherWatch, mediaID, 0, ids, candidates[:1])
-	if err != nil {
-		return nil
-	}
-	g.linkBonus(ctx, q.ID, mainRoundID)
-	return &BonusOffer{RoundID: q.ID, Prompt: bonusPrompt(q.Type), Options: q.Options}
 }
 
 // buildBonusOtherTitleFor: a bonus of "another title this person watched",
