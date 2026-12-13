@@ -1,0 +1,94 @@
+# SnitchList
+
+A self-hosted party game that turns your media server history into quizzes:
+**who requested it, who watched it.**
+
+SnitchList syncs with your Plex stack — [Tautulli](https://tautulli.com) for
+watch history and [Seerr](https://docs.seerr.dev/) for requests — then deals
+short matches of quick questions ("Who watched this?", "Who missed it?",
+"Which of these did they watch?") with a bonus round each. Every match ends in
+a recap: match and all-time accuracy counts, your toughest question type, a
+"who are you most like?" peer comparison, and a house fact. Between matches
+there's a leaderboard, a Hall of Achievements, and spoiler-free reveals.
+
+Your data never leaves your network. All integration is read-only.
+
+## How a match works
+
+- A match is a handful of questions (default 5, configurable), each followed
+  by a bonus.
+- Points shrink with each wrong guess and each hint; streaks of first-try
+  answers build a best-streak stat.
+- The recap shows big all-time counts first (questions asked, correct,
+  missed, first-try, points, matches) with percentages as a secondary cue,
+  plus this match's own line.
+- Questions prefer content you haven't been shown yet, so playtests stay
+  fresh; a correct guess reveals only the option you picked, never the rest
+  of the answer set.
+
+## Deploy
+
+Requirements: Docker with the compose plugin, plus reachable Tautulli (watch
+history — the game's question source) and Seerr (requests) instances.
+
+### From the registry (recommended)
+
+```sh
+cp .env.example .env        # fill in SEERR_API_KEY / TAUTULLI_API_KEY
+echo "SNITCHLIST_VERSION=v0.13.0" >> .env   # pick a release tag
+docker compose -f compose.release.yaml up -d
+```
+
+### From source
+
+```sh
+git clone https://github.com/glarizza/snitchlist && cd snitchlist
+cp .env.example .env        # fill in keys
+make docker-build           # builds and stamps snitchlist:local
+docker compose up -d
+```
+
+Either way the SQLite database lives in a named volume (`snitchlist-data`),
+never a bind mount. Check what's running at `http://host:8080/healthz`
+(includes the version) or in the page footer.
+
+## Configuration
+
+All config is environment variables; see `.env.example` for the full list.
+The important ones:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SEERR_URL` / `SEERR_API_KEY` | — | Request manager (Seerr) endpoint and API key |
+| `TAUTULLI_URL` / `TAUTULLI_API_KEY` | blank = disabled | Watch history source; the game's facts come from here |
+| `LISTEN_ADDR` | `:8080` | Listen address |
+| `SYNC_INTERVAL` | `15m` | Seerr + watch sync cadence |
+| `ROUND_OPTIONS` | `6` | Options per question (min 4) |
+| `GUESSES_PER_ROUND` | `2` | Guesses before reveal (min 1) |
+| `MATCH_QUESTIONS` | `5` | Main questions per match (3..30) |
+| `REQUIRE_ADMIN_APPROVAL` | `0` | Park newly-synced users until an admin approves |
+| `TRUST_PROXY_HEADERS` | `0` | Trust `CF-Connecting-IP` for rate limits (Cloudflare tunnel) |
+| `SNITCHLIST_VERSION` | — | Image tag for `compose.release.yaml` (compose-only, not app config) |
+
+## Privacy
+
+- Everything runs on your network; nothing is sent anywhere except the
+  read-only Tautulli/Seerr/Plex calls that sync needs.
+- Per-user opt-out removes that user's facts, rounds, and stats; Settings
+  offers export and delete-my-data.
+- Watch facts are stored at the minimum grain the game needs (title/season
+  level with first/last watched timestamps) — a stolen database yields game
+  answers, not a diary.
+- Admins can reset question history (for fresh playtests) without losing
+  users, custom display names, or watch facts.
+
+## Releases
+
+Tags matching `vX.Y.Z` run [goreleaser](https://goreleaser.com/) in GitHub
+Actions: release binaries plus multi-architecture containers published to the
+GitHub Container Registry as `ghcr.io/glarizza/snitchlist:vX.Y.Z` (and
+`:latest`). `compose.release.yaml` runs exactly one of those tags.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -81,7 +81,7 @@ Rendered at `/play` when the player's latest match is ended (new template
    all computed from existing tables:
    - Most-watched title in the house (most distinct viewers):
      "X has 5 viewers — the most anyone has."
-   - #1 watcher by distinct titles watched: "Kino has watched 142 titles."
+   - #1 watcher by distinct titles watched: "Robin has watched 142 titles."
    - Night-owl share: "% of all viewing sessions that started after
      midnight" (from `user_watched.first_watched_at` hour component).
    - Average viewers per watched title ("the average title has 1.8 viewers").
