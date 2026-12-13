@@ -116,3 +116,14 @@ The running deployment accumulates watch facts for every active, non-opted-out u
   into its own file when `modes.go` was deleted.
 - `go test -race ./...` and `make vuln` green; VERSION bumped to 0.2.0 in
   the landing commit.
+- Live deployment: v0.2.0 running on localhost:8080; `/healthz` reports the
+  stamp; **828 facts across 22 users** after the first healthy watch sync.
+  Two operational notes from the rollout: (1) the first post-deploy sync ran
+  while Tracearr was returning transient 400s for metadata (and a stale
+  container instance masked the result); a forced recreate plus a healthy
+  sync resolved it — the sync's failure-tolerance (skip, warn, retry next
+  tick) behaved as designed. (2) ~475 season/movie metadata lookups
+  permanently 400 on the live instance (orphaned/unresolvable rating keys);
+  those facts are skipped by design (never invented) — known background
+  noise, worth revisiting if fact coverage looks thin. The completion log
+  now reports `facts` count for exactly this kind of visibility.

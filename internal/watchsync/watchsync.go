@@ -394,7 +394,8 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 	_ = store.SetSetting(s.DB, settingLastOK, now.Format(time.RFC3339))
 	_ = store.SetSetting(s.DB, settingError, "")
 	s.logger().Info("watch sync complete",
-		"historyRows", res.HistoryRows, "keysMapped", res.KeysMapped, "media", res.MediaUpdated)
+		"historyRows", res.HistoryRows, "keysMapped", res.KeysMapped, "media", res.MediaUpdated,
+		"facts", res.FactsWritten)
 	return res, nil
 }
 
