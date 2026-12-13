@@ -455,3 +455,22 @@ func TestNegativeQuestionCued(t *testing.T) {
 		t.Error("positive question prompt is not green")
 	}
 }
+
+func TestBonusResultHasExplicitConfirmation(t *testing.T) {
+	app, _, _, _ := gameWorld(t)
+	for _, c := range []struct {
+		correct bool
+		want    string
+	}{{true, "🎉 Correct!"}, {false, "❌ Not quite."}} {
+		w := httptest.NewRecorder()
+		err := app.Tmpl.ExecuteTemplate(w, "bonus-result.html", bonusResultView{
+			Correct: c.correct, AnswerNames: []string{"Monsters of God"}, Points: 25,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("bonus result (correct=%v) missing %q: %s", c.correct, c.want, w.Body.String())
+		}
+	}
+}

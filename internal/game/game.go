@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -672,11 +673,18 @@ func (g *Game) loadQuestion(ctx context.Context, roundID, playerID int) (Questio
 }
 
 // optionsByIDs loads display data for user or media ids, preserving order.
+// Media options are deduped by (title, year): the media table can hold two
+// rows for the same label (remasters, tv/movie duplicates, different tmdb
+// ids), and two IDENTICAL buttons are never acceptable (playtest). Answers
+// are always placed before decoys at build time, so the removed duplicate
+// is always the decoy. User options are never deduped — distinct people
+// with the same name are distinct answers.
 func (g *Game) optionsByIDs(ctx context.Context, kind string, ids []int) []Option {
 	if len(ids) == 0 {
 		return nil
 	}
 	out := make([]Option, 0, len(ids))
+	seenMedia := map[string]bool{}
 	for _, id := range ids {
 		if kind == KindUser {
 			var o Option
@@ -697,10 +705,16 @@ func (g *Game) optionsByIDs(ctx context.Context, kind string, ids []int) []Optio
 			       media_type
 			FROM media WHERE id = ?`, id).
 			Scan(&o.ID, &o.DisplayName, &o.Year, &o.PosterPath, &o.MediaType)
-		if err == nil {
-			o.Kind = KindMedia
-			out = append(out, o)
+		if err != nil {
+			continue
 		}
+		o.Kind = KindMedia
+		label := o.DisplayName + "|" + strconv.Itoa(o.Year)
+		if seenMedia[label] {
+			continue
+		}
+		seenMedia[label] = true
+		out = append(out, o)
 	}
 	return out
 }

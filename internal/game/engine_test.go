@@ -589,3 +589,30 @@ func TestBonusPromptsAreNotDoubleOrNothing(t *testing.T) {
 		}
 	}
 }
+
+// Two media rows with the same label (remaster/duplicate tmdb) must never
+// produce two identical option buttons (playtest: "RuPaul's Drag Race"
+// twice in one question).
+func TestDuplicateMediaOptionsDeduped(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	g := newGame(t, db)
+	title := "RuPaul" + "'" + "s Drag Race" // apostrophe via Go string concat
+	for _, m := range []struct{ id, tmdb int }{{1, 101}, {2, 999}} {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', ?, 2009, '2026-12-11T00:00:00Z')`, m.id, m.tmdb, title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := g.optionsByIDs(ctx, KindMedia, []int{1, 2})
+	if len(opts) != 1 {
+		t.Errorf("options = %d, want 1 (deduped): %+v", len(opts), opts)
+	}
+	// Different years stay distinct.
+	if _, err := db.Exec(`UPDATE media SET year = 2010 WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if opts := g.optionsByIDs(ctx, KindMedia, []int{1, 2}); len(opts) != 2 {
+		t.Errorf("different-year options = %d, want 2", len(opts))
+	}
+}

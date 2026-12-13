@@ -1,8 +1,10 @@
 <div id="bonus-card" class="card" style="margin-top:1rem">
   {{if .Correct}}
-    <h3 class="correct">🎁 Bonus: +{{.Points}} pts!</h3>
+    <h3 class="correct">🎉 Correct!</h3>
+    <p>🎁 Bonus: <strong>+{{.Points}} pts</strong></p>
   {{else}}
-    <h3 class="wrong">🎁 Bonus: no luck.</h3>
+    <h3 class="wrong">❌ Not quite.</h3>
+    <p>🎁 Bonus: no points this time.</p>
   {{end}}
   <p>It was <strong>{{joinNames .AnswerNames}}</strong>.</p>
 </div>
