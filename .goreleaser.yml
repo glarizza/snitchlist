@@ -1,0 +1,67 @@
+# Release pipeline: `git tag v0.13.0 && git push --tags` triggers
+# .github/workflows/release.yml, which runs goreleaser. Binaries go to the
+# GitHub release; containers go to GHCR as one multi-arch image per tag.
+version: 2
+
+before:
+  hooks:
+    - go mod download
+
+builds:
+  - id: snitchlist
+    main: ./cmd/snitchlist
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/glarizza/snitchlist/internal/version.Version={{ .Version }}
+      - -X github.com/glarizza/snitchlist/internal/version.GitCommit={{ .FullCommit }}
+      - -X github.com/glarizza/snitchlist/internal/version.GitBranch={{ .Tag }}
+      - -X github.com/glarizza/snitchlist/internal/version.BuildDate={{ .Date }}
+      - -X github.com/glarizza/snitchlist/internal/version.Build=release
+
+archives:
+  - id: snitchlist
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - tar.gz
+
+# Docker (v2) schema: one buildx invocation builds every platform and pushes
+# the tagged multi-arch manifest in the same step. The Dockerfile reads
+# TARGETOS/TARGETARCH from buildx and stamps OCI labels from the build args.
+dockers_v2:
+  - id: snitchlist
+    dockerfile: Dockerfile
+    images:
+      - ghcr.io/glarizza/snitchlist
+    tags:
+      - "{{ .Version }}"
+      - latest
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    build_args:
+      VERSION: "{{ .Version }}"
+      GITCOMMIT: "{{ .FullCommit }}"
+      GITBRANCH: "{{ .Tag }}"
+      BUILD: release
+
+release:
+  github:
+    owner: glarizza
+    name: snitchlist
+  draft: false
+  replace_existing_artifacts: true
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  use: git
+  sort: asc

@@ -14,4 +14,4 @@
 # releases move to a registry — ghcr.io/glarizza/snitchlist:${SNITCHLIST_VERSION}.
 services:
   app:
-    image: snitchlist:${SNITCHLIST_VERSION:?set SNITCHLIST_VERSION in .env (e.g. v0.1.0)}
+    image: ghcr.io/glarizza/snitchlist:${SNITCHLIST_VERSION:?set SNITCHLIST_VERSION in .env (e.g. v0.13.0)}

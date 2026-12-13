@@ -10,10 +10,14 @@ ARG GITCOMMIT=unknown
 ARG GITBRANCH=unknown
 ARG BUILDDATE=
 ARG BUILD=source
+# buildx injects TARGETOS/TARGETARCH for cross-compiled images; a plain
+# `docker build` leaves them empty and Go falls back to the host arch.
+ARG TARGETOS
+ARG TARGETARCH
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-} go build -trimpath \
     -ldflags="-s -w \
       -X github.com/glarizza/snitchlist/internal/version.Version=${VERSION} \
       -X github.com/glarizza/snitchlist/internal/version.GitCommit=${GITCOMMIT} \
@@ -34,6 +38,14 @@ CMD ["go", "test", "-race", "./..."]
 
 # ---- runtime ----
 FROM gcr.io/distroless/static:nonroot
+ARG VERSION=dev
+ARG GITCOMMIT=unknown
+LABEL org.opencontainers.image.title="SnitchList"
+LABEL org.opencontainers.image.description="Self-hosted party game: quiz your house on who requested and who watched what."
+LABEL org.opencontainers.image.source="https://github.com/glarizza/snitchlist"
+LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.version="${VERSION}"
+LABEL org.opencontainers.image.revision="${GITCOMMIT}"
 COPY --from=builder /out/snitchlist /app
 # Pre-create the data dir owned by nonroot (uid 65532): a fresh named
 # volume inherits these permissions on first mount, so the container can
