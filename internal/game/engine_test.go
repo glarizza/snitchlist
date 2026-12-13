@@ -652,3 +652,145 @@ func TestAnswerPositionIsRandomized(t *testing.T) {
 		t.Errorf("answer at position 0 in %d/30 rounds — biased", positions[0])
 	}
 }
+
+// Single-watcher bonus: "who requested it?" is a sure-thing, so the bonus
+// becomes "what else has this person watched?" — 4 choices, 1 correct
+// (playtest feedback).
+func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for u := 1; u <= 4; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for m, title := range map[int]string{1: "Only Title", 2: "Other Title", 3: "Decoy A", 4: "Decoy B", 5: "Decoy C"} {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', ?, 2020, '2026-12-11T00:00:00Z')`, m, 300+m, title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// User 1 watches Only Title (the sole watcher) and Other Title.
+	for _, m := range []int{1, 2} {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (1, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGame(t, db)
+	// A finalized main round on media 1 (the single-watcher title).
+	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE rounds SET answered_at = '2026-12-12T00:00:00Z', guessed_id = 1,
+		correct = 1, points = 100 WHERE id = ?`, main.ID); err != nil {
+		t.Fatal(err)
+	}
+	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true})
+	if b == nil {
+		t.Fatal("no bonus offered for single-watcher round")
+	}
+	var qt string
+	if err := db.QueryRow(`SELECT question_type FROM rounds WHERE id = ?`, b.RoundID).Scan(&qt); err != nil {
+		t.Fatal(err)
+	}
+	if qt != QBonusOtherTitle {
+		t.Errorf("bonus type = %s, want %s", qt, QBonusOtherTitle)
+	}
+	if !strings.Contains(b.Prompt, "what else has") || !strings.Contains(b.Prompt, "Player1") {
+		t.Errorf("prompt = %q, want personalized 'what else has … watched?'", b.Prompt)
+	}
+	if len(b.Options) != 4 {
+		t.Errorf("bonus options = %d, want 4", len(b.Options))
+	}
+	// The one correct answer must be the user's OTHER watched title.
+	bq, _ := g.loadQuestion(ctx, b.RoundID, 1)
+	if len(bq.AnswerIDs) != 1 || bq.AnswerIDs[0] != 2 {
+		t.Errorf("bonus answers = %v, want [2] (Other Title)", bq.AnswerIDs)
+	}
+}
+
+// Single watcher, no other watched titles, and the watcher IS the requester:
+// no honest bonus exists — offer none rather than a sure-thing.
+func TestSingleWatcherSureThingBonusSkipped(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for u := 1; u <= 3; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+		VALUES (1, 301, 'movie', 'Solo Watch', 2020, '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	// User 2 is the sole watcher AND the requester; no other titles.
+	if _, err := db.Exec(`INSERT INTO user_watched
+		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+		VALUES (2, 1, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
+		VALUES (1, 1, 2, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	g := newGame(t, db)
+	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE rounds SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}); b != nil {
+		t.Errorf("sure-thing bonus offered: %+v", b)
+	}
+}
+
+// Single watcher who did NOT request it: the requester bonus is a real
+// question, so it stays available.
+func TestSingleWatcherDifferentRequesterKeepsRequestedBonus(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for u := 1; u <= 3; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+		VALUES (1, 301, 'movie', 'Solo Watch', 2020, '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_watched
+		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+		VALUES (2, 1, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	// Requested by user 3 (not the watcher).
+	if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
+		VALUES (1, 1, 3, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	g := newGame(t, db)
+	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE rounds SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
+		t.Fatal(err)
+	}
+	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true})
+	if b == nil {
+		t.Fatal("expected the requester bonus when watcher != requester")
+	}
+	var qt string
+	db.QueryRow(`SELECT question_type FROM rounds WHERE id = ?`, b.RoundID).Scan(&qt)
+	if qt != QBonusRequested {
+		t.Errorf("bonus type = %s, want bonus_requested", qt)
+	}
+}

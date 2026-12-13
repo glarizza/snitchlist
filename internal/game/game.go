@@ -923,10 +923,31 @@ func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt str
 	// Prefer the structure-native bonus; fall back to the requester bonus.
 	switch qt {
 	case QWhichWatched:
-		if b := g.buildBonusOtherTitle(ctx, mainRoundID, playerID); b != nil {
+		var anchor int
+		_ = g.DB.QueryRowContext(ctx, `SELECT user_id FROM rounds WHERE id = ?`, mainRoundID).Scan(&anchor)
+		if b := g.buildBonusOtherTitleFor(ctx, mainRoundID, playerID, anchor, 0); b != nil {
 			return b
 		}
 	case QWhoWatched:
+		watchers, err := g.watchersOf(ctx, mid)
+		if err == nil && len(watchers) == 1 {
+			// Single watcher: "who requested it?" is a near sure-thing, so
+			// play the genuinely-open question instead — what ELSE has this
+			// person watched? (playtest feedback). Fall back to the
+			// requester bonus only when the watcher didn't request it.
+			if b := g.buildBonusOtherTitleFor(ctx, mainRoundID, playerID, watchers[0], mid); b != nil {
+				return b
+			}
+			var requester int
+			err := g.DB.QueryRowContext(ctx, `
+				SELECT requested_by FROM requests
+				WHERE media_id = ? AND deleted = 0 AND status <> 3
+				ORDER BY created_at, id LIMIT 1`, mid).Scan(&requester)
+			if err == nil && requester != watchers[0] {
+				return g.buildBonusRequested(ctx, mainRoundID, playerID, mid)
+			}
+			return nil // no honest bonus available
+		}
 		if b := g.buildBonusOtherWatcher(ctx, mainRoundID, playerID, mid); b != nil {
 			return b
 		}
@@ -986,32 +1007,43 @@ func (g *Game) buildBonusOtherWatcher(ctx context.Context, mainRoundID, playerID
 	return &BonusOffer{RoundID: q.ID, Prompt: bonusPrompt(q.Type), Options: q.Options}
 }
 
-// buildBonusOtherTitle: another title the featured player watched that was
-// not on the main round's options.
-func (g *Game) buildBonusOtherTitle(ctx context.Context, mainRoundID, playerID int) *BonusOffer {
-	var userID int
-	_ = g.DB.QueryRowContext(ctx, `SELECT user_id FROM rounds WHERE id = ?`, mainRoundID).Scan(&userID)
-	if userID == 0 {
+// buildBonusOtherTitleFor: a bonus of "another title this person watched",
+// anchored on anchorUser. excludeMedia (0 for the which_watched case, where
+// the current title is already among the round's options) keeps the title
+// being asked about out of the candidate set. The prompt is personalized
+// with the person's name when anchored on a watcher (single-watcher case).
+func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerID, anchorUser, excludeMedia int) *BonusOffer {
+	if anchorUser == 0 {
 		return nil
 	}
+	// inMain only applies when the main round's options live in the MEDIA
+	// namespace (which_watched). For the single-watcher who_watched case
+	// the options are PLAYER ids — excluding candidates by them would
+	// collide across namespaces (media 3 dropped because player 3 was an
+	// option). excludeMedia covers the title being asked about instead.
+	var mainQT string
+	_ = g.DB.QueryRowContext(ctx, `SELECT question_type FROM rounds WHERE id = ?`, mainRoundID).Scan(&mainQT)
 	inMain := map[int]bool{}
-	for _, id := range g.roundOptionIDs(ctx, mainRoundID) {
-		inMain[id] = true
+	if mainQT == QWhichWatched {
+		for _, id := range g.roundOptionIDs(ctx, mainRoundID) {
+			inMain[id] = true
+		}
 	}
-	watched, err := g.titlesWatchedBy(ctx, userID)
+	watched, err := g.titlesWatchedBy(ctx, anchorUser)
 	if err != nil {
 		return nil
 	}
 	var candidates []int
 	for _, t := range watched {
-		if !inMain[t] {
-			candidates = append(candidates, t)
+		if inMain[t] || t == excludeMedia {
+			continue
 		}
+		candidates = append(candidates, t)
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
-	decoys, err := g.unwatchedTitlesBy(ctx, userID, bonusOptions)
+	decoys, err := g.unwatchedTitlesBy(ctx, anchorUser, bonusOptions)
 	if err != nil {
 		return nil
 	}
@@ -1020,12 +1052,20 @@ func (g *Game) buildBonusOtherTitle(ctx context.Context, mainRoundID, playerID i
 	if len(ids) < 2 {
 		return nil
 	}
-	q, err := g.insertQuestion(ctx, playerID, QBonusOtherTitle, 0, userID, ids, candidates[:1])
+	prompt := bonusPrompt(QBonusOtherTitle)
+	if excludeMedia != 0 {
+		var name string
+		_ = g.DB.QueryRowContext(ctx, `
+			SELECT COALESCE(NULLIF(display_name_override,''), display_name)
+			FROM users WHERE id = ?`, anchorUser).Scan(&name)
+		prompt = "Bonus — what else has " + name + " watched?"
+	}
+	q, err := g.insertQuestion(ctx, playerID, QBonusOtherTitle, 0, anchorUser, ids, candidates[:1])
 	if err != nil {
 		return nil
 	}
 	g.linkBonus(ctx, q.ID, mainRoundID)
-	return &BonusOffer{RoundID: q.ID, Prompt: bonusPrompt(q.Type), Options: q.Options}
+	return &BonusOffer{RoundID: q.ID, Prompt: prompt, Options: q.Options}
 }
 
 // buildBonusRequested: the earliest requester of the title.

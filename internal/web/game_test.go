@@ -176,6 +176,33 @@ func TestGuessFlowAndRevealWithBonus(t *testing.T) {
 		t.Error("wrong guess revealed the answer")
 	}
 
+	// The gameWorld titles each have a single watcher who is also their
+	// requester, so a "who requested it?" bonus would be a sure-thing: the
+	// engine offers "what else has this person watched?" instead — but only
+	// if they HAVE another watched title. Give the round's answer user one.
+	var ansJSON string
+	if err := db.QueryRow(`SELECT answer_ids FROM rounds WHERE id = ?`, roundID).Scan(&ansJSON); err != nil {
+		t.Fatal(err)
+	}
+	var answers []int
+	if err := json.Unmarshal([]byte(ansJSON), &answers); err != nil {
+		t.Fatal(err)
+	}
+	answerUser := answers[0]
+	var freeMedia int
+	err := db.QueryRow(`SELECT m.id FROM media m
+		WHERE m.id NOT IN (SELECT media_id FROM user_watched WHERE user_id = ?) LIMIT 1`,
+		answerUser).Scan(&freeMedia)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_watched
+		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+		VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+		answerUser, freeMedia); err != nil {
+		t.Fatal(err)
+	}
+
 	// Correct guess → reveal with points and a bonus card.
 	form = url.Values{"guess_id": {strconv.Itoa(answerIDs[0])}}
 	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token, form)
@@ -189,11 +216,14 @@ func TestGuessFlowAndRevealWithBonus(t *testing.T) {
 	if !strings.Contains(body, "bonus-card") {
 		t.Errorf("reveal missing bonus card: %s", body)
 	}
+	if !strings.Contains(body, "what else has") {
+		t.Errorf("single-watcher bonus should be 'what else has … watched?': %s", body)
+	}
 
-	// Answer the bonus (earliest requester = the movie's watcher).
+	// Answer the bonus (the user's other watched title).
 	bonusID, bonusQT, _, bonusAnswers := currentRound(t, db, playerID)
-	if bonusQT != "bonus_requested" {
-		t.Fatalf("bonus type = %s", bonusQT)
+	if bonusQT != "bonus_other_title" {
+		t.Fatalf("bonus type = %s, want bonus_other_title", bonusQT)
 	}
 	form = url.Values{"guess_id": {strconv.Itoa(bonusAnswers[0])}}
 	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(bonusID)+"/guess", token, form)
@@ -497,5 +527,24 @@ func TestWrongGuessDoesNotAutoExpandAbout(t *testing.T) {
 	}
 	if !strings.Contains(body, "What is this?") || !strings.Contains(body, "about-btn") {
 		t.Error("wrong-guess fragment missing the about button")
+	}
+}
+
+func TestWatchedCountPluralizes(t *testing.T) {
+	app, _, _, _ := gameWorld(t)
+	for _, c := range []struct {
+		n    int
+		want string
+	}{{1, "1 person."}, {4, "4 people."}} {
+		w := httptest.NewRecorder()
+		err := app.Tmpl.ExecuteTemplate(w, "reveal.html", revealView{
+			Reveal: game.Reveal{HasMedia: true, Title: "X", WatchedBy: c.n}, RoundID: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("WatchedBy=%d: want %q in %s", c.n, c.want, w.Body.String())
+		}
 	}
 }
