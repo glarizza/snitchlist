@@ -22,7 +22,7 @@ func testDB(t *testing.T) *sql.DB {
 
 func TestTypeName(t *testing.T) {
 	for slug, want := range map[string]string{
-		"who_watched":     "Seent",
+		"who_watched":     "Seen",
 		"who_didnt_watch": "Missed",
 		"which_watched":   "Which?",
 		"brand_new_type":  "brand_new_type",

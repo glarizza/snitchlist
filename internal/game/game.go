@@ -171,6 +171,46 @@ func optionKind(qt string) string {
 	return KindUser
 }
 
+// presentedMedia returns the media ids this player has already seen in any
+// question — as a subject (media_id) or as an option/answer of a title
+// question. Repeat-avoidance: the same titles coming back over and over is
+// what makes a game feel tired (playtest, 2026-12-13).
+func (g *Game) presentedMedia(ctx context.Context, playerID int) (map[int]bool, error) {
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT DISTINCT mid FROM (
+			SELECT media_id AS mid FROM rounds
+			WHERE player_id = ? AND media_id IS NOT NULL
+			UNION ALL
+			SELECT je.value FROM rounds r, json_each(r.options) je
+			WHERE r.player_id = ? AND r.question_type IN ('which_watched','bonus_other_title')
+			UNION ALL
+			SELECT ja.value FROM rounds r, json_each(r.answer_ids) ja
+			WHERE r.player_id = ? AND r.question_type IN ('which_watched','bonus_other_title')
+		)`, playerID, playerID, playerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]bool{}
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err == nil {
+			out[id] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+// presentedSubquery is the NOT-seen-before predicate, inlined into selection
+// queries (correlated on m.id / the featured title).
+const presentedSubquery = `EXISTS (
+	SELECT 1 FROM rounds r2
+	WHERE r2.player_id = ?
+	  AND (r2.media_id = m.id
+	       OR (r2.question_type IN ('which_watched','bonus_other_title')
+	           AND (EXISTS (SELECT 1 FROM json_each(r2.options) je WHERE je.value = m.id)
+	                OR EXISTS (SELECT 1 FROM json_each(r2.answer_ids) ja WHERE ja.value = m.id)))))`
+
 // anchorInt unwraps a nullable user id (0 = unknown).
 func anchorInt(id sql.NullInt64) int {
 	if id.Valid {
@@ -262,9 +302,7 @@ func (g *Game) eligibleTitles(ctx context.Context, playerID int) ([]int, error) 
 			SELECT 1 FROM user_watched uw JOIN users u ON u.id = uw.user_id
 			WHERE uw.media_id = m.id AND uw.watched = 1
 			  AND u.deleted = 0 AND u.opted_out = 0)
-		ORDER BY (EXISTS (SELECT 1 FROM rounds r
-		                  WHERE r.player_id = ? AND r.media_id = m.id
-		                  AND r.bonus_of IS NULL)) ASC, RANDOM()`, playerID)
+		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID)
 	if err != nil {
 		return nil, err
 	}
@@ -281,25 +319,46 @@ func (g *Game) eligibleTitles(ctx context.Context, playerID int) ([]int, error) 
 }
 
 // unwatchedTitlesBy returns media ids a user has NO fact for (decoys).
-func (g *Game) unwatchedTitlesBy(ctx context.Context, userID int, limit int) ([]int, error) {
+// unwatchedTitlesBy returns random titles the user has NOT watched,
+// preferring ones this player has not been shown before (fresh first;
+// presented ones only fill in when fresh runs out).
+func (g *Game) unwatchedTitlesBy(ctx context.Context, userID int, limit int,
+	presented map[int]bool) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT m.id FROM media m
 		WHERE m.meta_synced_at IS NOT NULL
 		  AND m.id NOT IN (SELECT media_id FROM user_watched WHERE user_id = ?)
-		ORDER BY RANDOM() LIMIT ?`, userID, limit)
+		ORDER BY RANDOM() LIMIT ?`, userID, limit*3)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []int
+	var fresh, seen []int
 	for rows.Next() {
 		var id int
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
+		if presented[id] {
+			seen = append(seen, id)
+		} else {
+			fresh = append(fresh, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := fresh
+	for _, id := range seen {
+		if len(out) >= limit {
+			break
+		}
 		out = append(out, id)
 	}
-	return out, rows.Err()
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 // ---------------------------------------------------------------- selection ----
@@ -517,8 +576,27 @@ func (g *Game) buildWhichWatched(ctx context.Context, playerID, matchID int) (Qu
 	if err != nil || len(watched) < 2 {
 		return Question{}, ErrNoRounds
 	}
-	answerTitles := g.pickFrom(ctx, watched, 2, nil)
-	decoys, err := g.unwatchedTitlesBy(ctx, userID, g.optionCount())
+	// Answers prefer titles this player has not been shown before — the
+	// same two answers recycling is the "same questions over and over"
+	// feeling (playtest). Presented ones only top up when fresh runs out.
+	presented, err := g.presentedMedia(ctx, playerID)
+	if err != nil {
+		return Question{}, err
+	}
+	var fresh, seenWatched []int
+	for _, t := range watched {
+		if presented[t] {
+			seenWatched = append(seenWatched, t)
+		} else {
+			fresh = append(fresh, t)
+		}
+	}
+	answerTitles := g.pickFrom(ctx, fresh, 2, nil)
+	if len(answerTitles) < 2 {
+		answerTitles = append(answerTitles,
+			g.pickFrom(ctx, seenWatched, 2-len(answerTitles), nil)...)
+	}
+	decoys, err := g.unwatchedTitlesBy(ctx, userID, g.optionCount(), presented)
 	if err != nil {
 		return Question{}, err
 	}
@@ -548,7 +626,8 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID, matchID int) (Q
 		WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0
 		GROUP BY uw.media_id
 		HAVING count(DISTINCT uw.user_id) >= %d
-		ORDER BY RANDOM() LIMIT 1`, minInversionViewers)).Scan(&mediaID)
+		ORDER BY (`+presentedSubquery+`) ASC, RANDOM() LIMIT 1`,
+		minInversionViewers), playerID).Scan(&mediaID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Question{}, ErrNoRounds
 	}
@@ -881,7 +960,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 			guessID, points, now, attemptsNew, roundID, playerID); err != nil {
 			return GuessResult{}, err
 		}
-		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, true, points, streak)
+		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, true, points, streak, guessID)
 		if !isBonus {
 			_ = g.endMatchForRound(ctx, roundID)
 			anchor := 0
@@ -908,7 +987,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 			guessID, now, attemptsNew, string(wrongJSONBytes), roundID, playerID); err != nil {
 			return GuessResult{}, err
 		}
-		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, false, 0, 0)
+		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, false, 0, 0, guessID)
 		if !isBonus {
 			_ = g.endMatchForRound(ctx, roundID)
 			reveal.Bonus = g.offerBonus(ctx, roundID, playerID, qt, mediaID, 0)
@@ -938,15 +1017,30 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 }
 
 // buildReveal assembles the post-guess view.
+// buildReveal assembles the post-guess view. On a CORRECT guess only the
+// option the player picked is named: naming every correct option would spoil
+// the other answers for future rounds (owner decision, 2026-12-13 — "let's
+// be able to know which selection the user made, and then if it's correct
+// only show THAT one"). A wrong guess still reveals the full answer set.
 func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
-	mediaID sql.NullInt64, answerIDs []int, correct bool, points, streak int) Reveal {
+	mediaID sql.NullInt64, answerIDs []int, correct bool, points, streak int,
+	guessedID int) Reveal {
 	r := Reveal{
 		Correct:     correct,
 		Points:      points,
 		Streak:      streak,
 		TotalPoints: g.totalPoints(ctx, playerID),
 	}
-	for _, o := range g.optionsByIDs(ctx, optionKind(qt), answerIDs, 0) {
+	names := answerIDs
+	if correct {
+		for _, a := range answerIDs {
+			if a == guessedID {
+				names = []int{a}
+				break
+			}
+		}
+	}
+	for _, o := range g.optionsByIDs(ctx, optionKind(qt), names, 0) {
 		r.AnswerNames = append(r.AnswerNames, o.DisplayName)
 	}
 	if mediaID.Valid {
@@ -1079,6 +1173,19 @@ func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerI
 		}
 		candidates = append(candidates, t)
 	}
+	// Fresh first: a bonus about an already-shown title is exactly the
+	// recycled-question feel owners complained about.
+	presented, err := g.presentedMedia(ctx, playerID)
+	if err != nil {
+		return nil
+	}
+	var fresh []int
+	for _, t := range candidates {
+		if !presented[t] {
+			fresh = append(fresh, t)
+		}
+	}
+	candidates = fresh
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -1088,7 +1195,7 @@ func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerI
 	g.rand().Shuffle(len(candidates), func(i, j int) {
 		candidates[i], candidates[j] = candidates[j], candidates[i]
 	})
-	decoys, err := g.unwatchedTitlesBy(ctx, anchorUser, bonusOptions)
+	decoys, err := g.unwatchedTitlesBy(ctx, anchorUser, bonusOptions, presented)
 	if err != nil {
 		return nil
 	}

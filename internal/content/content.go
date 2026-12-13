@@ -56,7 +56,7 @@ func Tips() []Tip {
 		{
 			ID:         "chips",
 			MinMatches: 1,
-			Text:       "Chips decoded: Seent = they watched it (short for \"I seent it with my own eyes\"), Missed = they didn't, Which? = which title they watched.",
+			Text:       "Chips decoded: Seen = they watched it, Missed = they didn't, Which? = which title they watched.",
 		},
 		{
 			ID:         "bonus",
@@ -98,12 +98,12 @@ func Pick(matchID, matches int) (Fact, Tip, int) {
 // ---------------------------------------------------------------- type names --
 
 // TypeName maps a question-type slug to its display name (owner-approved
-// 2026-12-13: Seent / Missed / Which?). Unknown slugs fall back to the slug
+// 2026-12-13: Seen / Missed / Which?). Unknown slugs fall back to the slug
 // itself so new question types never crash a template.
 func TypeName(slug string) string {
 	switch slug {
 	case "who_watched":
-		return "Seent"
+		return "Seen"
 	case "who_didnt_watch":
 		return "Missed"
 	case "which_watched":

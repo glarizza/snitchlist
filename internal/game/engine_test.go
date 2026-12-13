@@ -1126,8 +1126,8 @@ func TestRecapCareerStrip(t *testing.T) {
 	if ww == nil || ww.AllTotal != 4 || ww.AllCorrect != 4 || ww.AllPct != 100 {
 		t.Errorf("career who_watched = %+v, want 4/4 = 100%%", ww)
 	}
-	if ww == nil || ww.Label != "Seent" {
-		t.Errorf("career label = %+v, want Seent", ww)
+	if ww == nil || ww.Label != "Seen" {
+		t.Errorf("career label = %+v, want Seen", ww)
 	}
 	if wdw == nil || wdw.AllTotal != 2 || wdw.AllPct != 50 {
 		t.Errorf("career who_didnt_watch = %+v, want 1/2 = 50%%", wdw)
@@ -1180,6 +1180,12 @@ func TestBonusCorrectAnswerVaries(t *testing.T) {
 			t.Fatalf("bonus answers = %v", ids)
 		}
 		seen[ids[0]] = true
+		// Reset presentation between draws: freshness (by design) removes
+		// shown titles from the candidate pool, which would otherwise
+		// drain and end the test early.
+		if _, err := db.Exec(`DELETE FROM rounds WHERE question_type = 'bonus_other_title'`); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if len(seen) < 2 {
 		t.Errorf("bonus correct answer never varied: %v", seen)
@@ -1252,5 +1258,199 @@ func TestMediaOptionMarkersAndSeasons(t *testing.T) {
 	}
 	if !strings.HasPrefix(movie, "🎬") {
 		t.Errorf("movie option = %q, want 🎬 prefix", movie)
+	}
+}
+
+// Freshness: titles already presented to a player drop to the back of every
+// selection queue (pool, bonus candidates), and exhaustion yields no bonus
+// rather than a recycled one.
+func TestPresentedMediaDrivesFreshness(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for u := 1; u <= 9; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for m := 1; m <= 4; m++ {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', 'Title' || ?, 2020, '2026-12-11T00:00:00Z')`, m, 1000+m, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Titles 5-7 exist for decoys (nobody has watched them).
+	for m := 5; m <= 7; m++ {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', 'Title' || ?, 2020, '2026-12-11T00:00:00Z')`, m, 1000+m, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Players 2-5 and 9 watch titles 1-3; player 6 also watches 4.
+	for _, u := range []int{2, 3, 4, 5, 9, 6} {
+		for m := 1; m <= 3; m++ {
+			if _, err := db.Exec(`INSERT INTO user_watched
+				(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+				VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+				u, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO user_watched
+		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+		VALUES (6, 4, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	g := newGame(t, db)
+
+	// Player 1 has already been shown titles 1 and 2.
+	if _, err := g.insertQuestion(ctx, 1, QWhichWatched, 0, 9, []int{1, 2}, []int{1}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// The presented set is exactly what was shown.
+	presented, err := g.presentedMedia(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !presented[1] || !presented[2] || presented[3] || presented[4] {
+		t.Errorf("presented = %v, want {1,2}", presented)
+	}
+
+	// An unseen title leads the pool while unseen titles exist.
+	titles, err := g.eligibleTitles(ctx, 1)
+	if err != nil || len(titles) == 0 {
+		t.Fatalf("eligibleTitles: %v", err)
+	}
+	if titles[0] == 1 || titles[0] == 2 {
+		t.Errorf("pool head = %d, want a never-shown title", titles[0])
+	}
+
+	// Bonus candidates: only never-shown titles of the anchor (6 watched
+	// 1-4; 1 and 2 shown). Two draws exhaust the fresh pair, then the
+	// bonus stops rather than recycling.
+	mainQ, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{1}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		b := g.buildBonusOtherTitleFor(ctx, mainQ.ID, 1, 6, 0)
+		if b == nil {
+			t.Fatal("no bonus")
+		}
+		bq, err := g.loadQuestion(ctx, b.RoundID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bq.AnswerIDs) != 1 {
+			t.Fatalf("bonus answers = %v", bq.AnswerIDs)
+		}
+		if bq.AnswerIDs[0] == 1 || bq.AnswerIDs[0] == 2 {
+			t.Errorf("bonus re-presented a shown title: %v", bq.AnswerIDs)
+		}
+	}
+	if b := g.buildBonusOtherTitleFor(ctx, mainQ.ID, 1, 6, 0); b != nil {
+		t.Errorf("recycled bonus offered after exhaustion: %+v", b)
+	}
+}
+
+// Which-watched answers prefer titles the asker has not been shown: with
+// three watched titles and one shown, the two answers are always the other
+// two (a random pick would sometimes include the shown one).
+func TestWhichWatchedAnswersPreferUnseen(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for u := 1; u <= 2; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for m := 1; m <= 3; m++ {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', 'Title' || ?, 2020, '2026-12-11T00:00:00Z')`, m, 1200+m, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Player 2 watches all three titles and is the ONLY user with >=2,
+	// so which-watched features player 2 deterministically.
+	for m := 1; m <= 3; m++ {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (2, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGame(t, db)
+	for i := 0; i < 10; i++ {
+		// Reset: one past round showing title 1 to the asker.
+		if _, err := db.Exec(`DELETE FROM rounds`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.insertQuestion(ctx, 1, QWhichWatched, 0, 2, []int{1}, []int{1}, 0); err != nil {
+			t.Fatal(err)
+		}
+		q, err := g.buildWhichWatched(ctx, 1, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		has := map[int]bool{}
+		for _, a := range q.AnswerIDs {
+			has[a] = true
+		}
+		if has[1] {
+			t.Errorf("draw %d: shown title 1 recycled into answers: %v", i, q.AnswerIDs)
+		}
+		if !has[2] || !has[3] {
+			t.Errorf("draw %d: answers = %v, want the unseen pair {2,3}", i, q.AnswerIDs)
+		}
+	}
+}
+
+// A correct guess reveals ONLY the option the player picked; naming every
+// correct option would spoil future rounds. A wrong guess still reveals the
+// full answer set.
+func TestCorrectRevealHidesOtherAnswers(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for u := 1; u <= 2; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for m, title := range map[int]string{1: "Alpha", 2: "Beta", 3: "Gamma"} {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', ?, 2020, '2026-12-11T00:00:00Z')`, m, 1100+m, title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGame(t, db)
+
+	q, err := g.insertQuestion(ctx, 1, QWhichWatched, 0, 2, []int{1, 2, 3}, []int{1, 2}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := g.SubmitGuess(ctx, q.ID, 1, 1) // correct: Alpha
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Reveal.AnswerNames) != 1 || !strings.Contains(res.Reveal.AnswerNames[0], "Alpha") {
+		t.Errorf("correct reveal names = %v, want only Alpha", res.Reveal.AnswerNames)
+	}
+
+	q2, err := g.insertQuestion(ctx, 1, QWhichWatched, 0, 2, []int{1, 2, 3}, []int{1, 2}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		res, err = g.SubmitGuess(ctx, q2.ID, 1, 3) // wrong: Gamma
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(res.Reveal.AnswerNames) != 2 {
+		t.Errorf("wrong reveal names = %v, want the full answer set", res.Reveal.AnswerNames)
 	}
 }

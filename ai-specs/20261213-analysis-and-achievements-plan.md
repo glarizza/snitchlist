@@ -35,16 +35,14 @@ questions themselves:
 
 | internal slug (unchanged) | display name | chip color |
 |---------------------------|--------------|------------|
-| who_watched               | Seent        | green      |
+| who_watched               | Seen         | green      |
 | who_didnt_watch           | Missed       | red        |
 | which_watched             | Which?       | amber      |
 
-Owner decision 2026-12-13: "Seent" is slang for "I seent it with my own
-eyes" (the phrase is self-explanatory; the film source is deliberately NOT
-named in shipped content, per owner); "Missed" reads as the clean antonym
-pair (saw it / missed it) with the "miss me with that" derivation as
-optional flavor. An onboarding tip in the content registry decodes the chips
-for new players.
+Owner decision 2026-12-13: display names are Seen / Missed / Which? —
+plain past-tense verbs that read as the questions themselves, with colors
+mirroring the in-game cues. An onboarding tip in the content registry
+decodes the chips for new players.
 
 Colors mirror the in-game cues (green ✅ / red 🚫 / amber bonus) so the recap
 speaks the game's visual language. Rendered as badge chips (existing `.badge`
@@ -159,8 +157,8 @@ Separate spec when genre data lands. Also deferred: storing unlock dates
 
 ## Open questions for the owner
 
-1. ~~Display names~~ **RESOLVED 2026-12-13**: Seent / Missed / Which?
-   (owner-approved; tip copy uses the self-explanatory phrase only).
+1. ~~Display names~~ **RESOLVED 2026-12-13**: Seen / Missed / Which?
+   (owner-approved).
 2. Milestone order: v0.7.0 recap-polish then v0.8.0 achievements — or fold
    achievements into one release? **Default: keep the two-release split.**
 3. First achievement batch: trim/add from the list above?

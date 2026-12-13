@@ -207,7 +207,7 @@ type Recap struct {
 
 var recapTypeOrder = []string{QWhoWatched, QWhoDidntWatch, QWhichWatched}
 
-// typeName delegates to the content registry (Seent / Missed / Which?).
+// typeName delegates to the content registry (Seen / Missed / Which?).
 var typeName = content.TypeName
 
 // MatchRecap builds the recap for the player's most recent ENDED match.
