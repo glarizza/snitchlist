@@ -582,6 +582,11 @@ this design doc in favor of individual issues.
   Seerr-removed users' rounds (needs a deleted_at timestamp — small,
   later). M4 gate for invites: considered met once the deferred purge
   lands or is consciously accepted.
+- **2026-12-13 — Repo governance in place**: repo AGENTS.md + `ai-specs/`
+  directory (YYYYMMDD-prefixed specs preserving intent); this doc copied
+  in as spec #1 (`ai-specs/20261211-snitchlist-design.md`), sanitized
+  (they/them, no personal info). New work gets new specs; future sessions
+  read ai-specs first.
 - **2026-12-13 — RENAMED: SnitchList** (was "Guess Who"/"seerr-guess-who").
   Repo/folder/module/binary/image all renamed; fixtures scrubbed (usernames →
   playerNN, plex ids → fake range, domain → example.com); this doc sanitized
