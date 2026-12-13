@@ -42,8 +42,6 @@ func (a *App) handlePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	a.render(w, r, "play.html", map[string]any{
 		"CSRFToken": sess.CSRFToken,
-		"Seasons":   seasonsOffered(),
-		"HasSets":   a.Sets != nil,
 	})
 }
 
@@ -254,17 +252,13 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 	a.Log.Debug("guess scored",
 		"user", sess.UserID, "round", roundID, "guess", guessID,
 		"correct", reveal.Reveal.Correct, "points", reveal.Reveal.Points, "streak", reveal.Reveal.Streak)
-	a.renderFragment(w, "reveal.html", revealView{Reveal: reveal.Reveal, RoundID: roundID,
-		SetID: a.roundSetID(r, roundID)})
+	a.renderFragment(w, "reveal.html", revealView{Reveal: reveal.Reveal, RoundID: roundID})
 }
 
 // revealView is the client-safe projection of a reveal.
 type revealView struct {
 	game.Reveal
 	RoundID int
-	// SetID is nonzero when the round belongs to a challenge set; the
-	// reveal's Next button then links back to the set.
-	SetID int
 }
 
 func (v revealView) RequestedLabel() string {
@@ -272,14 +266,6 @@ func (v revealView) RequestedLabel() string {
 		return ""
 	}
 	return "requested " + v.RequestedAt.Format("January 2006")
-}
-
-// roundSetID returns the challenge set a round belongs to (0 = classic).
-func (a *App) roundSetID(r *http.Request, roundID int) int {
-	var setID int
-	_ = a.DB.QueryRowContext(r.Context(), `SELECT COALESCE(set_id, 0) FROM rounds WHERE id = ?`,
-		roundID).Scan(&setID)
-	return setID
 }
 
 func (a *App) renderFragment(w http.ResponseWriter, name string, data any) {

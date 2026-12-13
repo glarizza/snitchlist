@@ -1,0 +1,135 @@
+package privacy
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+)
+
+// seedWatchFact inserts a user_watched fact row.
+func seedWatchFact(t *testing.T, db *sql.DB, userID, mediaID, season int) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO user_watched
+		(user_id, media_id, season, watched, episodes, first_watched_at, last_watched_at, synced_at)
+		VALUES (?, ?, ?, 1, NULL, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+		userID, mediaID, season); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func factCount(t *testing.T, db *sql.DB, userID int) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM user_watched WHERE user_id = ?`, userID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Opting out deletes the user's watch facts in the same transaction as the
+// round deletion (privacy amendment §2).
+func TestOptOutDeletesWatchFacts(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	m := seedMedia(t, db, 550, "Fight Club")
+	seedWatchFact(t, db, 1, m, 0)
+	seedWatchFact(t, db, 2, m, 0)
+	seedWatchFact(t, db, 2, m, 3)
+
+	svc := &Service{DB: db}
+	if err := svc.OptOut(context.Background(), 1, 2, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if n := factCount(t, db, 2); n != 0 {
+		t.Errorf("opted-out user still has %d watch facts", n)
+	}
+	if n := factCount(t, db, 1); n != 1 {
+		t.Errorf("other user lost facts: %d, want 1", n)
+	}
+}
+
+// Hiding a title removes the ACTING user's watch facts for it — the data is
+// theirs to hide; other users' facts are untouched.
+func TestHideMediaRemovesActorsWatchFacts(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	m := seedMedia(t, db, 550, "Fight Club")
+	seedWatchFact(t, db, 1, m, 0)
+	seedWatchFact(t, db, 2, m, 0)
+
+	svc := &Service{DB: db}
+	if err := svc.HideMedia(context.Background(), 1, m, "requester", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if n := factCount(t, db, 1); n != 0 {
+		t.Errorf("actor's fact survived hide: %d", n)
+	}
+	if n := factCount(t, db, 2); n != 1 {
+		t.Errorf("other user's fact was removed: %d, want 1", n)
+	}
+}
+
+// Delete-my-data removes the user's watch facts.
+func TestDeleteMyDataRemovesWatchFacts(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	m := seedMedia(t, db, 550, "Fight Club")
+	seedWatchFact(t, db, 1, m, 0)
+
+	svc := &Service{DB: db}
+	if err := svc.DeleteMyData(context.Background(), 1, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if n := factCount(t, db, 1); n != 0 {
+		t.Errorf("facts survived delete-my-data: %d", n)
+	}
+}
+
+// The export includes the user's watch facts (they are their data).
+func TestExportIncludesWatchFacts(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	m := seedMedia(t, db, 550, "Fight Club")
+	if _, err := db.Exec(`INSERT INTO user_watched
+		(user_id, media_id, season, watched, episodes, first_watched_at, last_watched_at, synced_at)
+		VALUES (1, ?, 2, 1, 7, '2026-12-11T00:00:00Z', '2026-12-11T01:00:00Z', '2026-12-11T00:00:00Z')`, m); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{DB: db}
+	exp, err := svc.ExportData(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watched, ok := exp["watched"].([]watchedExport)
+	if !ok || len(watched) != 1 {
+		t.Fatalf("export watched = %#v", exp["watched"])
+	}
+	if watched[0].Title != "Fight Club" || watched[0].Season != 2 ||
+		watched[0].Episodes == nil || *watched[0].Episodes != 7 {
+		t.Errorf("watched fact = %+v", watched[0])
+	}
+}
+// After opt-out, the user's own export contains zero watch facts (the
+// deletion covers export, not just the game surfaces).
+func TestOptedOutExportHasNoWatchFacts(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	m := seedMedia(t, db, 550, "Fight Club")
+	seedWatchFact(t, db, 2, m, 0)
+	seedWatchFact(t, db, 2, m, 4)
+
+	svc := &Service{DB: db}
+	if err := svc.OptOut(context.Background(), 1, 2, "test"); err != nil {
+		t.Fatal(err)
+	}
+	exp, err := svc.ExportData(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if watched, ok := exp["watched"].([]watchedExport); ok && len(watched) != 0 {
+		t.Errorf("opted-out export carries facts: %+v", watched)
+	}
+}

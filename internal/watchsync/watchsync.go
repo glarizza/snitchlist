@@ -1,8 +1,12 @@
-// Package watchsync pulls watch aggregates from Tautulli into watch_stats.
+// Package watchsync pulls watch data from Tautulli into watch_stats
+// (aggregates) and user_watched (per-user facts).
 //
-// PRIVACY (design doc §18.2): aggregate-only. History rows carry Plex user
-// ids; they are used solely to count distinct viewers in memory and are
-// never persisted. No names, no per-user rows, ever.
+// PRIVACY (amended 2026-12-12, ai-specs/20261212-snitchlist-watch-game.md
+// §2): aggregates stay aggregate-only. Per-user storage is limited to the
+// minimum fact that answers the watch game — (user, season/movie) → watched,
+// with first/last timestamps and an episode count for shows. No watch
+// events, no per-episode rows, no per-user view counts, ever. Opted-out and
+// deleted users are never written, and stale facts are pruned each pass.
 package watchsync
 
 import (
@@ -11,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -40,7 +45,7 @@ type Result struct {
 	HistoryRows  int
 	KeysMapped   int
 	MediaUpdated int
-	UsersUpdated int
+	FactsWritten int
 }
 
 func nullIfNegOne(n int) any {
@@ -70,37 +75,45 @@ func loadPlexToUser(ctx context.Context, tx *sql.Tx) (map[int64]int, error) {
 	return out, rows.Err()
 }
 
-// loadRequestMaps returns: earliest requester per media (requests are
-// ordered by created_at, id), all requesters per media, and request counts
-// per user.
-func loadRequestMaps(ctx context.Context, tx *sql.Tx) (
-	earliest map[int]int,
-	allRequesters map[int]map[int]bool,
-	reqCounts map[int]int, err error) {
+// loadEarliestRequesters returns the earliest requester per media
+// (requests are ordered by created_at, id).
+func loadEarliestRequesters(ctx context.Context, tx *sql.Tx) (map[int]int, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT media_id, requested_by FROM requests WHERE deleted = 0 ORDER BY media_id, created_at, id`)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
-	earliest = map[int]int{}
-	allRequesters = map[int]map[int]bool{}
-	reqCounts = map[int]int{}
+	earliest := map[int]int{}
 	for rows.Next() {
 		var mediaID, userID int
 		if err := rows.Scan(&mediaID, &userID); err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
 		if _, ok := earliest[mediaID]; !ok {
 			earliest[mediaID] = userID
 		}
-		if allRequesters[mediaID] == nil {
-			allRequesters[mediaID] = map[int]bool{}
-		}
-		allRequesters[mediaID][userID] = true
-		reqCounts[userID]++
 	}
-	return earliest, allRequesters, reqCounts, rows.Err()
+	return earliest, rows.Err()
+}
+
+// loadOptedOut returns the set of opted-out Seerr user ids. Watch facts are
+// never written for them (privacy amendment §2).
+func loadOptedOut(ctx context.Context, tx *sql.Tx) (map[int]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM users WHERE opted_out = 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]bool{}
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 func (s *Syncer) logger() *slog.Logger {
@@ -135,6 +148,15 @@ type agg struct {
 	last  time.Time
 }
 
+// factAgg aggregates one (Plex user, fact key) pair for user_watched.
+// fact key is the season rating key (shows) or the movie rating key.
+type factAgg struct {
+	show     int          // grandparent (show) rating key; 0 for movies
+	episodes map[int]bool // distinct episode rating keys; nil for movies
+	first    time.Time
+	last     time.Time
+}
+
 // watchWindow returns the min/max watched timestamps; both are zero when
 // unset. The pair is stored for seasonal challenge modes (M5).
 func (a *agg) watchWindow() (first, last any) {
@@ -151,10 +173,12 @@ func (a *agg) watchWindow() (first, last any) {
 func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 	var res Result
 
-	// 1. Page through history, aggregating per Plex rating key.
-	//    Movies count by rating_key; episodes roll up to the show
-	//    (grandparent_rating_key).
+	// 1. Page through history, aggregating per Plex rating key AND per
+	//    (Plex user, fact key) for user_watched. Movies count by rating_key;
+	//    episodes roll up to the show (grandparent_rating_key) for aggregates
+	//    and to the season (parent_rating_key) for facts.
 	perKey := map[int]*agg{}
+	perUser := map[int64]map[int]*factAgg{}
 	start := 0
 	for page := 0; page < maxHistoryPages; page++ {
 		rows, total, err := s.historyWithRetry(ctx, start)
@@ -168,24 +192,58 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			if r.GrandparentRatingKey != 0 {
 				key = int(r.GrandparentRatingKey)
 			}
-			if key == 0 {
+			t := time.Unix(r.Date, 0)
+			if key != 0 {
+				a := perKey[key]
+				if a == nil {
+					a = &agg{users: map[int64]bool{}}
+					perKey[key] = a
+				}
+				a.views++
+				if r.UserID != 0 {
+					a.users[r.UserID] = true
+				}
+				if a.last.IsZero() || t.After(a.last) {
+					a.last = t
+				}
+				if a.first.IsZero() || t.Before(a.first) {
+					a.first = t
+				}
+			}
+			// Per-user facts (grain: user × season/movie).
+			if r.UserID == 0 {
 				continue
 			}
-			a := perKey[key]
-			if a == nil {
-				a = &agg{users: map[int64]bool{}}
-				perKey[key] = a
+			var fk, show int
+			switch {
+			case r.GrandparentRatingKey != 0 && r.ParentRatingKey != 0:
+				fk, show = int(r.ParentRatingKey), int(r.GrandparentRatingKey)
+			case r.GrandparentRatingKey == 0 && r.RatingKey != 0:
+				fk = int(r.RatingKey) // movie
+			default:
+				continue // episode without a season key: no fact to build
 			}
-			a.views++
-			if r.UserID != 0 {
-				a.users[r.UserID] = true
+			m := perUser[r.UserID]
+			if m == nil {
+				m = map[int]*factAgg{}
+				perUser[r.UserID] = m
 			}
-			t := time.Unix(r.Date, 0)
-			if a.last.IsZero() || t.After(a.last) {
-				a.last = t
+			fa := m[fk]
+			if fa == nil {
+				fa = &factAgg{show: show}
+				m[fk] = fa
 			}
-			if a.first.IsZero() || t.Before(a.first) {
-				a.first = t
+			if show != 0 {
+				if fa.episodes == nil {
+					fa.episodes = map[int]bool{}
+				}
+				fa.episodes[int(r.RatingKey)] = true
+			}
+			if fa.last.IsZero() || t.After(fa.last) {
+				fa.last = t
+			}
+			if fa.first.IsZero() || t.Before(fa.first) {
+				fa.first = t
 			}
 		}
 		start += len(rows)
@@ -241,7 +299,7 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		s.recordError(err)
 		return res, err
 	}
-	earliest, allRequesters, reqCounts, err := loadRequestMaps(ctx, tx)
+	earliest, err := loadEarliestRequesters(ctx, tx)
 	if err != nil {
 		s.recordError(err)
 		return res, err
@@ -308,74 +366,24 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		return res, fmt.Errorf("prune stale watch_stats: %w", err)
 	}
 
-	// 4. Per-user derived aggregates (§18.4 B). Counts only — the Plex ids
-	// and per-title watch events that produced them stay in memory.
-	type ustat struct {
-		requests, tracked, watched, crowdSum, sole, trend, phantom int
-	}
-	userStats := map[int]*ustat{}
-	getStats := func(uid int) *ustat {
-		st := userStats[uid]
-		if st == nil {
-			st = &ustat{}
-			userStats[uid] = st
-		}
-		return st
-	}
-	for uid, n := range reqCounts {
-		getStats(uid).requests = n
-	}
-	for mediaID, info := range infos {
-		if info.answer != 0 {
-			st := getStats(info.answer)
-			st.tracked++
-			st.crowdSum += info.distinct
-			if info.requesterWat == 1 {
-				st.watched++
-			}
-			if info.beyond == 0 {
-				st.sole++
-			}
-			if info.beyond >= 2 {
-				st.trend++
-			}
-		}
-		// Phantom: a Seerr user watched a title they never requested.
-		for pid := range mediaAgg[mediaID].users {
-			uid, ok := plexToUser[pid]
-			if !ok {
-				continue
-			}
-			if _, requested := allRequesters[mediaID][uid]; !requested {
-				getStats(uid).phantom++
-			}
-		}
-	}
-	for uid, st := range userStats {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO user_watch_stats
-				(user_id, requests_count, own_tracked, own_watched, crowd_sum, sole, trendsetter, phantom, synced_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(user_id) DO UPDATE SET
-				requests_count = excluded.requests_count,
-				own_tracked = excluded.own_tracked,
-				own_watched = excluded.own_watched,
-				crowd_sum = excluded.crowd_sum,
-				sole = excluded.sole,
-				trendsetter = excluded.trendsetter,
-				phantom = excluded.phantom,
-				synced_at = excluded.synced_at`,
-			uid, st.requests, st.tracked, st.watched, st.crowdSum, st.sole, st.trend, st.phantom, ts)
-		if err != nil {
-			s.recordError(err)
-			return res, fmt.Errorf("upsert user_watch_stats: %w", err)
-		}
-		res.UsersUpdated++
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM user_watch_stats WHERE synced_at <> ?`, ts); err != nil {
+	// 4. Per-user watch facts (user_watched) — the minimum grain that
+	// answers the watch game (privacy amendment §2). Opted-out users are
+	// never written; unknown Plex users cannot be attributed and are skipped.
+	optedOut, err := loadOptedOut(ctx, tx)
+	if err != nil {
 		s.recordError(err)
-		return res, fmt.Errorf("prune stale user_watch_stats: %w", err)
+		return res, err
+	}
+	facts, err := s.writeFacts(ctx, tx, perUser, plexToUser, optedOut, ts)
+	if err != nil {
+		s.recordError(err)
+		return res, err
+	}
+	res.FactsWritten = facts
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM user_watched WHERE synced_at <> ?`, ts); err != nil {
+		s.recordError(err)
+		return res, fmt.Errorf("prune stale user_watched: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -388,6 +396,123 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 	s.logger().Info("watch sync complete",
 		"historyRows", res.HistoryRows, "keysMapped", res.KeysMapped, "media", res.MediaUpdated)
 	return res, nil
+}
+
+// seasonNumRE matches Tautulli's season titles ("Season 6"). Verified
+// against the live instance 2026-12-12; unparsable titles are skipped, never
+// guessed (a wrong season number is a wrong fact).
+var seasonNumRE = regexp.MustCompile(`(?i)^\s*season\s+(\d+)\s*$`)
+
+// writeFacts upserts (user, season/movie) facts and returns how many were
+// written. Movies land at season 0 (the primary-key sentinel); shows resolve
+// the season number through the season_key_map cache, fetching Tautulli
+// metadata only for uncached season keys.
+func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
+	perUser map[int64]map[int]*factAgg,
+	plexToUser map[int64]int, optedOut map[int]bool, ts string) (int, error) {
+	written := 0
+	upsert := func(uid, mediaID, season int, episodes any, first, last time.Time) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO user_watched
+				(user_id, media_id, season, watched, episodes, first_watched_at, last_watched_at, synced_at)
+			VALUES (?, ?, ?, 1, ?, ?, ?, ?)
+			ON CONFLICT(user_id, media_id, season) DO UPDATE SET
+				watched = 1,
+				episodes = CASE
+					WHEN user_watched.episodes IS NULL THEN excluded.episodes
+					WHEN excluded.episodes IS NULL THEN user_watched.episodes
+					ELSE MAX(user_watched.episodes, excluded.episodes) END,
+				first_watched_at = MIN(user_watched.first_watched_at, excluded.first_watched_at),
+				last_watched_at = MAX(user_watched.last_watched_at, excluded.last_watched_at),
+				synced_at = excluded.synced_at`,
+			uid, mediaID, season, episodes,
+			first.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339), ts)
+		return err
+	}
+	for pid, facts := range perUser {
+		uid, ok := plexToUser[pid]
+		if !ok || optedOut[uid] {
+			continue
+		}
+		for factKey, fa := range facts {
+			var mediaID, season int
+			var episodes any
+			if fa.show == 0 {
+				// Movie: fact key is the movie's rating key.
+				mid, err := s.mapKey(ctx, tx, factKey)
+				if err != nil {
+					s.logger().Warn("fact movie key mapping failed", "key", factKey, "error", err)
+					continue
+				}
+				if mid == 0 {
+					continue
+				}
+				mediaID, season = mid, 0
+			} else {
+				sec, err := s.mapSeason(ctx, tx, factKey)
+				if err != nil || sec == 0 {
+					if err != nil {
+						s.logger().Warn("season mapping failed", "key", factKey, "error", err)
+					}
+					continue
+				}
+				mid, err := s.mapKey(ctx, tx, fa.show)
+				if err != nil || mid == 0 {
+					continue
+				}
+				mediaID, season = mid, sec
+				episodes = len(fa.episodes)
+			}
+			if err := upsert(uid, mediaID, season, episodes, fa.first, fa.last); err != nil {
+				return written, fmt.Errorf("upsert user_watched: %w", err)
+			}
+			written++
+		}
+	}
+	return written, nil
+}
+
+// mapSeason resolves a season rating key to its season number, caching the
+// result in season_key_map. Returns 0 when the title is not "Season N" or
+// the show is unknown to the media table.
+func (s *Syncer) mapSeason(ctx context.Context, tx *sql.Tx, key int) (int, error) {
+	var season int
+	err := tx.QueryRowContext(ctx,
+		`SELECT season FROM season_key_map WHERE plex_key = ?`, key).
+		Scan(&season)
+	if err == nil {
+		return season, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	title, _, err := s.Client.SeasonInfo(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	m := seasonNumRE.FindStringSubmatch(title)
+	if m == nil {
+		s.logger().Warn("season title not parsable; skipping fact", "key", key, "title", title)
+		return 0, nil
+	}
+	if _, err := fmt.Sscanf(m[1], "%d", &season); err != nil {
+		return 0, nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO season_key_map (plex_key, season, synced_at)
+		 VALUES (?, ?, ?)
+		 ON CONFLICT(plex_key) DO UPDATE SET season = excluded.season, synced_at = excluded.synced_at`,
+		key, season, now); err != nil {
+		return 0, err
+	}
+	// Pace metadata lookups (~5/s), same as mapKey.
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-time.After(s.throttle()):
+	}
+	return season, nil
 }
 
 // historyWithRetry fetches one history page, retrying once after a short

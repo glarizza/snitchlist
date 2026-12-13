@@ -45,8 +45,6 @@ type App struct {
 	// RunSync triggers an immediate Seerr sync (admin "sync now"); nil
 	// disables the button's action.
 	RunSync func()
-	// Sets runs challenge-mode sets (M5). Nil disables the mode UI.
-	Sets *game.Sets
 	// Admin policy (design doc §11).
 	AdminSeerrIDs   []int
 	OptedOutCanPlay bool
@@ -121,8 +119,6 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /notice", a.requireSession(a.handleNotice))
 	mux.HandleFunc("POST /notice/ack", a.requireSession(a.handleNoticeAck))
 	mux.HandleFunc("POST /notice/optout", a.requireSession(a.handleNoticeOptOut))
-	mux.HandleFunc("GET /mode/{mode}", a.requireSession(a.handleStartMode))
-	mux.HandleFunc("GET /set/{id}", a.requireSession(a.handleSet))
 	mux.HandleFunc("GET /leaderboard", a.requireSession(a.handleLeaderboard))
 	mux.HandleFunc("GET /settings", a.requireSession(a.handleSettings))
 	mux.HandleFunc("POST /settings", a.requireSession(a.handleSettingsPost))

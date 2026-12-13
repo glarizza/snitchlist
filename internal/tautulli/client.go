@@ -79,10 +79,11 @@ func (k *FlexKey) UnmarshalJSON(data []byte) error {
 
 type HistoryRow struct {
 	RatingKey            FlexKey `json:"rating_key"`
-	GrandparentRatingKey FlexKey `json:"grandparent_rating_key"`
+	ParentRatingKey      FlexKey `json:"parent_rating_key"`       // episodes: the season
+	GrandparentRatingKey FlexKey `json:"grandparent_rating_key"` // episodes: the show
 	MediaType            string  `json:"media_type"` // movie | episode | tv ...
 	Date                 int64   `json:"date"`       // epoch seconds
-	UserID               int64   `json:"user_id"`    // Plex user id — aggregate only!
+	UserID               int64   `json:"user_id"`    // Plex user id
 }
 
 type historyPage struct {
@@ -136,6 +137,33 @@ func (c *Client) MetadataGUIDs(ctx context.Context, ratingKey int) ([]string, er
 		return nil, fmt.Errorf("tautulli get_metadata: %s", resp.Response.Result)
 	}
 	return resp.Response.Data.GUIDs, nil
+}
+
+// SeasonInfo returns the title and media type for a Plex rating key.
+// For seasons the title reads "Season N" (Tautulli's convention); the
+// caller parses the number. Verified against the live instance 2026-12-12.
+func (c *Client) SeasonInfo(ctx context.Context, ratingKey int) (title, mediaType string, err error) {
+	q := url.Values{
+		"apikey":     {c.APIKey},
+		"cmd":        {"get_metadata"},
+		"rating_key": {strconv.Itoa(ratingKey)},
+	}
+	var resp struct {
+		Response struct {
+			Result string `json:"result"`
+			Data   struct {
+				Title     string `json:"title"`
+				MediaType string `json:"media_type"`
+			} `json:"data"`
+		} `json:"response"`
+	}
+	if err := c.get(ctx, q, &resp); err != nil {
+		return "", "", err
+	}
+	if resp.Response.Result != "success" {
+		return "", "", fmt.Errorf("tautulli get_metadata: %s", resp.Response.Result)
+	}
+	return resp.Response.Data.Title, resp.Response.Data.MediaType, nil
 }
 
 // TMDBID extracts the TMDB id from a GUID list; 0 when absent.

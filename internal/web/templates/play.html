@@ -39,35 +39,13 @@
 <body>
   <div class="wrap">
     <p>🎬 <strong>SnitchList</strong> <span style="float:right;color:#999;font-size:0.9rem">who requested it?</span></p>
-    {{if .HasSets}}
     <div class="card">
       <div class="modes">
         <button class="mode primary" hx-post="/round" hx-target="#game" hx-swap="outerHTML">
-          ▶ Quick play <small>Classic — one round at a time, whenever you like</small>
+          ▶ Play <small>One round at a time, whenever you like</small>
         </button>
-        <a class="mode" href="/mode/daily">
-          📅 Daily Challenge <small>Same 10 titles for everyone today — compare scores</small>
-        </a>
-        <a class="mode" href="/mode/popular_movie">
-          🔥 Most Popular Movies <small>The server's most-watched movies</small>
-        </a>
-        <a class="mode" href="/mode/popular_tv">
-          📺 Most Popular TV &amp; Seasons <small>The server's most-watched shows</small>
-        </a>
-        <a class="mode" href="/mode/popular_all">
-          🌟 Most Popular Everything <small>Movies and shows combined</small>
-        </a>
-        <div class="mode" style="cursor:default">
-          🍂 Seasonal challenges <small>What the family watched that season</small>
-          <div class="seasons">
-            {{range .Seasons}}
-              <a class="season" href="/mode/seasonal?season={{ . }}">{{ . }}</a>
-            {{end}}
-          </div>
-        </div>
       </div>
     </div>
-    {{end}}
     <div id="game"></div>
     <p>
       <a class="link" href="/leaderboard">🏆 Leaderboard</a>

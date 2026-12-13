@@ -686,6 +686,20 @@ this design doc in favor of individual issues.
   (`make version-minor|patch|major`). No CLI version surface (server, not a
   CLI). Phase 2 (next): GitHub repo + goreleaser + GitHub Actions publishing
   a docker image per tag.
+- **2026-12-13 — Watch game phase 1 (v0.2.0): watch facts + mode trim.** See
+  `ai-specs/20261212-watch-facts-foundation-plan.md` (implemented) and
+  `20261212-snitchlist-watch-game.md` (approved spec). Migration 0013: new
+  `user_watched` facts at the minimum grain (user × season/movie → watched,
+  first/last, episode count; season 0 = movie), `season_key_map` cache,
+  rounds rebuilt without `set_id`, challenge tables + `user_watch_stats`
+  dropped. **Privacy posture amended** (spec §2, owner-approved): per-user
+  watch facts are now stored at minimum grain; opt-out deletes them and
+  syncs never re-insert; hide removes the actor's fact; export/delete/audit
+  cover them. Watch sync persists facts (episode→season rollup verified
+  against live Tracearr: history rows carry parent=season, grandparent=show).
+  Challenge modes fully removed (sets/seasons/modes code, routes, templates,
+  `ROUND_FILTER`); classic request game keeps running until phase 2 swaps in
+  the question engine. TDD throughout; race + vuln green.
 
 ## 18. Addendum (2026-12-11, DRAFT — pending the owner approval)
 

@@ -36,7 +36,6 @@ type Config struct {
 	// Watch data (optional; design doc §18.2).
 	TautulliURL string
 	TautulliKey string
-	RoundFilter string // any | watched | unwatched (default any)
 }
 
 // Load reads configuration from the process environment and validates it.
@@ -172,16 +171,6 @@ func load(getenv func(string) string) (Config, error) {
 	// half-configured pair is almost certainly a typo — warn via error only
 	// if both are empty-but-present... keep it simple: require nothing here;
 	// watchsync.Configured gates the feature.
-
-	c.RoundFilter = "any"
-	if v := strings.TrimSpace(getenv("ROUND_FILTER")); v != "" {
-		switch v {
-		case "any", "watched", "unwatched":
-			c.RoundFilter = v
-		default:
-			errs = append(errs, fmt.Sprintf("ROUND_FILTER %q must be any|watched|unwatched", v))
-		}
-	}
 
 	if len(errs) > 0 {
 		return Config{}, fmt.Errorf("invalid configuration: %s", strings.Join(errs, "; "))

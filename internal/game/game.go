@@ -294,20 +294,16 @@ func (g *Game) buildRound(ctx context.Context, playerID int, c candidate, meta r
 	if mode == "" {
 		mode = "classic"
 	}
-	var dailyDate, setID, setIdx any
+	var dailyDate any
 	if meta.dailyDate != "" {
 		dailyDate = meta.dailyDate
 	}
-	if meta.setID > 0 {
-		setID = meta.setID
-		setIdx = meta.setIdx
-	}
 	res, err := g.DB.ExecContext(ctx, `
 		INSERT INTO rounds (player_id, media_id, answer_user_id, options, mode,
-		                     daily_date, set_id, set_idx, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                     daily_date, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		playerID, c.mediaID, c.answerUserID, string(optsJSON), mode,
-		dailyDate, setID, setIdx, ts)
+		dailyDate, ts)
 	if err != nil {
 		return Round{}, err
 	}
@@ -324,12 +320,10 @@ func (g *Game) buildRound(ctx context.Context, playerID int, c candidate, meta r
 	}, nil
 }
 
-// roundMeta carries challenge-mode metadata into round creation.
+// roundMeta carries per-round mode metadata into round creation.
 type roundMeta struct {
-	mode      string // "classic" or a challenge mode
-	dailyDate string // set for daily mode rounds (unique-per-day index)
-	setID     int    // 0 = not in a set
-	setIdx    int
+	mode      string
+	dailyDate string // set for daily-boundary rounds (unique-per-day index)
 }
 
 // RoundFromRow rebuilds a Round (without reveal state) from a stored round

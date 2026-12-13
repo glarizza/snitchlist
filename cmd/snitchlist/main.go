@@ -99,7 +99,7 @@ func run() error {
 	var watchSyncer *watchsync.Syncer
 	if watchsync.Configured(cfg.TautulliURL, cfg.TautulliKey) {
 		watchSyncer = &watchsync.Syncer{DB: db, Client: tautulli.New(cfg.TautulliURL, cfg.TautulliKey), Log: log}
-		log.Info("watch sync enabled", "filter", cfg.RoundFilter)
+		log.Info("watch sync enabled")
 	} else if cfg.TautulliURL != "" || cfg.TautulliKey != "" {
 		log.Warn("TAUTULLI_URL/TAUTULLI_API_KEY half-configured; watch sync disabled")
 	}
@@ -112,16 +112,9 @@ func run() error {
 		return fmt.Errorf("init web app: %w", err)
 	}
 	plexSvc.ClientIdentifier = app.ClientID()
-	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound,
-		WatchFilter: cfg.RoundFilter}
+	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound}
 	app.Seerr = client
 	app.Privacy = &privacy.Service{DB: db}
-	tzLoc, tzErr := time.LoadLocation(cfg.TZ)
-	if tzErr != nil {
-		log.Warn("bad TZ, using UTC", "tz", cfg.TZ, "error", tzErr)
-		tzLoc = time.UTC
-	}
-	app.Sets = &game.Sets{DB: db, Game: app.Game, Loc: tzLoc}
 	app.AdminSeerrIDs = cfg.AdminSeerrIDs
 	app.OptedOutCanPlay = cfg.OptedOutCanPlay
 	app.RequireApproval = cfg.RequireApproval

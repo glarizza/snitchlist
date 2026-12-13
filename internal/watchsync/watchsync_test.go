@@ -40,9 +40,10 @@ func seedMedia(t *testing.T, db *sql.DB, tmdbID int, mediaType, title string) in
 
 // fakeTautulli serves history + metadata fixtures.
 type fakeTautulli struct {
-	history    []map[string]any
-	metaByKeys map[int][]string
-	metaHits   atomic.Int32
+	history      []map[string]any
+	metaByKeys   map[int][]string
+	seasonTitles map[int]string // season rating key -> metadata title (e.g. "Season 1")
+	metaHits     atomic.Int32
 }
 
 func (f *fakeTautulli) handler() http.Handler {
@@ -77,16 +78,45 @@ func (f *fakeTautulli) handler() http.Handler {
 			f.metaHits.Add(1)
 			key := atoiDefault(r.URL.Query().Get("rating_key"), 0)
 			guids := f.metaByKeys[key]
+			title, mediaType := "", "movie"
+			if t, ok := f.seasonTitles[key]; ok {
+				title, mediaType = t, "season"
+			}
 			json.NewEncoder(w).Encode(map[string]any{
 				"response": map[string]any{
 					"result": "success",
-					"data":   map[string]any{"guids": guids},
+					"data": map[string]any{
+						"guids":      guids,
+						"title":      title,
+						"media_type": mediaType,
+					},
 				},
 			})
 		default:
 			w.WriteHeader(400)
 		}
 	})
+}
+
+// rowEp is an episode row carrying its season (parent) and show (grandparent)
+// rating keys, mirroring the live Tautulli hierarchy.
+func rowEp(key, parent, gp int, date int64, userID int64) map[string]any {
+	return map[string]any{
+		"rating_key": key, "parent_rating_key": parent, "grandparent_rating_key": gp,
+		"media_type": "episode", "date": date, "user_id": userID,
+		"friendly_name": "Secret Person", "user": "secretuser",
+	}
+}
+
+// seedUser inserts a Seerr user with a Plex id.
+func seedUser(t *testing.T, db *sql.DB, id int, plexID int64, optedOut bool) {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO users (id, plex_id, display_name, opted_out, synced_at)
+		VALUES (?, ?, ?, ?, '2026-12-11T00:00:00Z')`, id, plexID,
+		"Player", map[bool]int{true: 1, false: 0}[optedOut])
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func atoiDefault(s string, def int) int {
@@ -335,30 +365,6 @@ func TestWatchSyncInsights(t *testing.T) {
 	check(m1, ws{views: 3, distinct: 3, wat: 1, beyond: 2})
 	check(m2, ws{views: 2, distinct: 2, wat: 0, beyond: 2})
 	check(m3, ws{views: 1, distinct: 1, wat: 0, beyond: 1})
-
-	type us struct {
-		req, tracked, watched, crowd, sole, trend, phantom int
-	}
-	checkUser := func(uid int, want us) {
-		t.Helper()
-		var got us
-		err := db.QueryRow(`SELECT requests_count, own_tracked, own_watched, crowd_sum,
-			sole, trendsetter, phantom FROM user_watch_stats WHERE user_id = ?`, uid).
-			Scan(&got.req, &got.tracked, &got.watched, &got.crowd, &got.sole, &got.trend, &got.phantom)
-		if err != nil {
-			t.Fatalf("user %d: %v", uid, err)
-		}
-		if got != want {
-			t.Errorf("user %d stats = %+v, want %+v", uid, got, want)
-		}
-	}
-	// Alice: requested m1 (watched it, 3 viewers, ≥2 beyond → trendsetter);
-	// phantom-watched m2.
-	checkUser(1, us{req: 1, tracked: 1, watched: 1, crowd: 3, sole: 0, trend: 1, phantom: 1})
-	// Bob: requested m2, never watched it; 2 beyond → trendsetter.
-	// Bob also phantom-watched m1 (Alice's request).
-	checkUser(2, us{req: 1, tracked: 1, watched: 0, crowd: 2, sole: 0, trend: 1, phantom: 1})
-	// Carol: requested m3 (only an unknown user watched → 1 beyond);
-	// phantom-watched m1 AND m2.
-	checkUser(3, us{req: 1, tracked: 1, watched: 0, crowd: 1, sole: 0, trend: 0, phantom: 2})
+	// (The per-user user_watch_stats assertions were removed with the table:
+	// written-but-never-read, dropped in migration 0013.)
 }

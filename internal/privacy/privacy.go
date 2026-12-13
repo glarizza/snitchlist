@@ -71,13 +71,20 @@ func (s *Service) OptOut(ctx context.Context, actorID, targetID int, detail stri
 		`DELETE FROM rounds WHERE answer_user_id = ?`, targetID); err != nil {
 		return err
 	}
+	// Watch facts go with the opt-out (privacy amendment §2): they are the
+	// user's data, and sync never re-inserts while opted_out = 1.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM user_watched WHERE user_id = ?`, targetID); err != nil {
+		return err
+	}
 	if err := s.audit(ctx, tx, actorID, "opt_out", fmt.Sprint(targetID), detail); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// OptIn reverses OptOut. Deleted rounds do not come back.
+// OptIn reverses OptOut. Deleted rounds and watch facts do not come back
+// (facts re-accumulate from future syncs, as with rounds).
 func (s *Service) OptIn(ctx context.Context, actorID, targetID int, detail string) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -112,6 +119,12 @@ func (s *Service) HideMedia(ctx context.Context, actorID, mediaID int, scope, de
 	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM rounds WHERE media_id = ?`, mediaID); err != nil {
+		return err
+	}
+	// The actor's own watch facts for this title are theirs to hide
+	// (privacy amendment §2); other users' facts are untouched.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM user_watched WHERE user_id = ? AND media_id = ?`, actorID, mediaID); err != nil {
 		return err
 	}
 	if err := s.audit(ctx, tx, actorID, "hide_media", fmt.Sprint(mediaID), scope+" "+detail); err != nil {
@@ -250,6 +263,36 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 		return nil, err
 	}
 
+	// Watch facts (privacy amendment §2): the user's own watched titles at
+	// the game's grain — season 0 means movie.
+	wrows, err := s.DB.QueryContext(ctx, `
+		SELECT m.title, uw.season, uw.episodes,
+		       COALESCE(uw.first_watched_at,''), COALESCE(uw.last_watched_at,'')
+		FROM user_watched uw JOIN media m ON m.id = uw.media_id
+		WHERE uw.user_id = ?
+		ORDER BY m.title, uw.season`, userID)
+	if err != nil {
+		return nil, err
+	}
+	var watched []watchedExport
+	for wrows.Next() {
+		var e watchedExport
+		var eps sql.NullInt64
+		if err := wrows.Scan(&e.Title, &e.Season, &eps, &e.First, &e.Last); err != nil {
+			wrows.Close()
+			return nil, err
+		}
+		if eps.Valid {
+			v := int(eps.Int64)
+			e.Episodes = &v
+		}
+		watched = append(watched, e)
+	}
+	wrows.Close()
+	if err := wrows.Err(); err != nil {
+		return nil, err
+	}
+
 	// Audit the export (design doc §7.2: every privacy action is recorded).
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -276,7 +319,18 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 		},
 		"requests": requests,
 		"rounds":   rounds,
+		"watched":  watched,
 	}, nil
+}
+
+// watchedExport is one exported watch fact: the user's watched title at the
+// game's grain (season 0 = movie).
+type watchedExport struct {
+	Title    string `json:"title"`
+	Season   int    `json:"season"`
+	Episodes *int   `json:"episodes,omitempty"`
+	First    string `json:"first_watched_at"`
+	Last     string `json:"last_watched_at"`
 }
 
 // DeleteMyData removes the user's game data: rounds, sessions, daily
@@ -294,6 +348,7 @@ func (s *Service) DeleteMyData(ctx context.Context, userID int, detail string) e
 	for _, q := range []string{
 		`DELETE FROM rounds WHERE player_id = ?`,
 		`DELETE FROM sessions WHERE user_id = ?`,
+		`DELETE FROM user_watched WHERE user_id = ?`,
 		`UPDATE users SET notice_ack_at = NULL WHERE id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, userID); err != nil {
