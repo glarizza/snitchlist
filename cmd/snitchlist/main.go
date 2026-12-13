@@ -1,4 +1,4 @@
-// seerr-guess-who: "Guess Who" — a request-guessing game over Seerr data.
+// snitchlist: a request-and-watch guessing game over your media server data.
 package main
 
 import (
@@ -15,16 +15,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/config"
-	"github.com/glarizza/seerr-guess-who/internal/game"
-	"github.com/glarizza/seerr-guess-who/internal/plexauth"
-	"github.com/glarizza/seerr-guess-who/internal/privacy"
-	"github.com/glarizza/seerr-guess-who/internal/seerr"
-	"github.com/glarizza/seerr-guess-who/internal/store"
-	"github.com/glarizza/seerr-guess-who/internal/sync"
-	"github.com/glarizza/seerr-guess-who/internal/tautulli"
-	"github.com/glarizza/seerr-guess-who/internal/watchsync"
-	"github.com/glarizza/seerr-guess-who/internal/web"
+	"github.com/glarizza/snitchlist/internal/config"
+	"github.com/glarizza/snitchlist/internal/game"
+	"github.com/glarizza/snitchlist/internal/plexauth"
+	"github.com/glarizza/snitchlist/internal/privacy"
+	"github.com/glarizza/snitchlist/internal/seerr"
+	"github.com/glarizza/snitchlist/internal/store"
+	"github.com/glarizza/snitchlist/internal/sync"
+	"github.com/glarizza/snitchlist/internal/tautulli"
+	"github.com/glarizza/snitchlist/internal/watchsync"
+	"github.com/glarizza/snitchlist/internal/web"
 )
 
 func main() {
@@ -76,7 +76,7 @@ func run() error {
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
 
-	db, err := store.Open(filepath.Join(cfg.DataDir, "seerr-guess-who.db"))
+	db, err := store.Open(filepath.Join(cfg.DataDir, "snitchlist.db"))
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

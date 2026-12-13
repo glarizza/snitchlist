@@ -9,8 +9,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/seerr"
-	"github.com/glarizza/seerr-guess-who/internal/store"
+	"github.com/glarizza/snitchlist/internal/seerr"
+	"github.com/glarizza/snitchlist/internal/store"
 )
 
 const (

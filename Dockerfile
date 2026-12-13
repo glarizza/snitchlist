@@ -5,7 +5,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
-    -o /out/seerr-guess-who ./cmd/seerr-guess-who
+    -o /out/snitchlist ./cmd/snitchlist
 
 # ---- test stage (docker compose run test) ----
 FROM golang:1.26 AS test
@@ -17,7 +17,7 @@ CMD ["go", "test", "-race", "./..."]
 
 # ---- runtime ----
 FROM gcr.io/distroless/static:nonroot
-COPY --from=builder /out/seerr-guess-who /app
+COPY --from=builder /out/snitchlist /app
 USER nonroot:nonroot
 VOLUME /data
 EXPOSE 8080

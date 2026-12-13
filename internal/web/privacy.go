@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/glarizza/seerr-guess-who/internal/privacy"
+	"github.com/glarizza/snitchlist/internal/privacy"
 )
 
 // userFlags is the small per-user state the privacy UI needs.
@@ -258,7 +258,7 @@ func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
 	_ = a.Privacy
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition",
-		fmt.Sprintf(`attachment; filename="guess-who-export-%d.json"`, sess.UserID))
+		fmt.Sprintf(`attachment; filename="snitchlist-export-%d.json"`, sess.UserID))
 	_ = json.NewEncoder(w).Encode(data)
 }
 

@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/glarizza/seerr-guess-who/internal/store"
-	"github.com/glarizza/seerr-guess-who/internal/tautulli"
+	"github.com/glarizza/snitchlist/internal/store"
+	"github.com/glarizza/snitchlist/internal/tautulli"
 )
 
 func testDB(t *testing.T) *sql.DB {

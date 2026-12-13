@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glarizza/seerr-guess-who/internal/store"
+	"github.com/glarizza/snitchlist/internal/store"
 )
 
 // insertUser adds a minimal user row so FK references resolve in tests.

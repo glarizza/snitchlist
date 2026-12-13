@@ -1,4 +1,4 @@
-BINARY := seerr-guess-who
+BINARY := snitchlist
 PKG := ./cmd/$(BINARY)
 
 .PHONY: test lint vuln build docker-test docker-build run clean

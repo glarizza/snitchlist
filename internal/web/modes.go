@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/game"
+	"github.com/glarizza/snitchlist/internal/game"
 )
 
 // handleStartMode starts (or resumes) a challenge set and redirects to it.

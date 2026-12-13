@@ -2,7 +2,7 @@ services:
   app:
     build:
       context: . # final (runtime) stage
-    image: seerr-guess-who:local
+    image: snitchlist:local
     env_file: .env
     ports:
       # Localhost only: the internet reaches the app through the Cloudflare

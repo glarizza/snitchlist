@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/glarizza/seerr-guess-who/internal/privacy"
+	"github.com/glarizza/snitchlist/internal/privacy"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/plexauth"
+	"github.com/glarizza/snitchlist/internal/plexauth"
 )
 
 // stubPlex is a configurable plexauth.Service for tests.

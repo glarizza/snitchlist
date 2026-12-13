@@ -16,7 +16,7 @@ import (
 )
 
 // ProductName is sent to Plex and shown to the user during authorization.
-const ProductName = "Guess Who (Seerr)"
+const ProductName = "SnitchList"
 
 // User is the identity Plex returns after a successful PIN authorization.
 type User struct {

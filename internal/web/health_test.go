@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glarizza/seerr-guess-who/internal/store"
+	"github.com/glarizza/snitchlist/internal/store"
 )
 
 func doHealth(db *sql.DB) *httptest.ResponseRecorder {

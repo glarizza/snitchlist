@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/store"
-	"github.com/glarizza/seerr-guess-who/internal/tautulli"
+	"github.com/glarizza/snitchlist/internal/store"
+	"github.com/glarizza/snitchlist/internal/tautulli"
 )
 
 const (

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/game"
+	"github.com/glarizza/snitchlist/internal/game"
 )
 
 // requireSession redirects anonymous users to the landing page.

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/seerr"
-	"github.com/glarizza/seerr-guess-who/internal/store"
+	"github.com/glarizza/snitchlist/internal/seerr"
+	"github.com/glarizza/snitchlist/internal/store"
 )
 
 // fakeSeerr serves fixture-shaped JSON for /user, /request, /movie, /tv.

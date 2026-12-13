@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/store"
+	"github.com/glarizza/snitchlist/internal/store"
 )
 
 var _ = store.SetSetting

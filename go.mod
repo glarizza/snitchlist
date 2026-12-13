@@ -1,4 +1,4 @@
-module github.com/glarizza/seerr-guess-who
+module github.com/glarizza/snitchlist
 
 go 1.26.0
 

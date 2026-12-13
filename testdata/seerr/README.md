@@ -5,7 +5,7 @@ Recorded API responses from the live Seerr instance, used as test fixtures
 
 ## How to fill this in
 
-The API key goes in `~/src/seerr-guess-who/.env` (`SEERR_API_KEY=...`) —
+The API key goes in `~/src/snitchlist/.env` (`SEERR_API_KEY=...`) —
 that file is gitignored. Once it's there, the capture can be run by the agent
 or by hand:
 

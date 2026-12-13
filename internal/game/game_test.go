@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/store"
+	"github.com/glarizza/snitchlist/internal/store"
 )
 
 func testDB(t *testing.T) *sql.DB {

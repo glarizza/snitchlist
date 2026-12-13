@@ -13,11 +13,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/glarizza/seerr-guess-who/internal/game"
-	"github.com/glarizza/seerr-guess-who/internal/plexauth"
-	"github.com/glarizza/seerr-guess-who/internal/privacy"
-	"github.com/glarizza/seerr-guess-who/internal/seerr"
-	"github.com/glarizza/seerr-guess-who/internal/store"
+	"github.com/glarizza/snitchlist/internal/game"
+	"github.com/glarizza/snitchlist/internal/plexauth"
+	"github.com/glarizza/snitchlist/internal/privacy"
+	"github.com/glarizza/snitchlist/internal/seerr"
+	"github.com/glarizza/snitchlist/internal/store"
 )
 
 //go:embed templates/*.html
@@ -70,7 +70,7 @@ type App struct {
 
 // NewApp parses templates and loads (or creates) the stable Plex client ID.
 func NewApp(db *sql.DB, plex plexauth.Service, appURL string, log *slog.Logger) (*App, error) {
-	tmpl, err := template.New("guesswho").Funcs(template.FuncMap{
+	tmpl, err := template.New("snitchlist").Funcs(template.FuncMap{
 		"add": func(a, b int) int { return a + b },
 	}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {

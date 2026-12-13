@@ -13,7 +13,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/glarizza/seerr-guess-who/migrations"
+	"github.com/glarizza/snitchlist/migrations"
 )
 
 // Open opens (creating if needed) the SQLite database at path, applies

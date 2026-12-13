@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glarizza/seerr-guess-who/migrations"
+	"github.com/glarizza/snitchlist/migrations"
 )
 
 func openTemp(t *testing.T) *sql.DB {
