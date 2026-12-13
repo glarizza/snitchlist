@@ -17,6 +17,9 @@ import (
 // requireSession redirects anonymous users to the landing page.
 func (a *App) requireSession(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// Authenticated pages carry personal data (names, scores): never
+		// let a shared/caching proxy keep a copy.
+		w.Header().Set("Cache-Control", "no-store")
 		if _, ok := sessionFrom(r.Context()); !ok {
 			http.Redirect(w, r, "/", http.StatusFound)
 			return

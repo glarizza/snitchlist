@@ -1,6 +1,7 @@
 package web
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -92,4 +93,41 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+func TestHardeningHeadersAndAssets(t *testing.T) {
+	app, _, playerID, token := gameWorld(t)
+	if _, err := app.DB.Exec(
+		`UPDATE users SET notice_ack_at = '2026-12-12T00:00:00Z' WHERE id = ?`, playerID); err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodGet, "/play", token, nil)
+	h := w.Header()
+	csp := h.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+		t.Errorf("CSP script-src not hardened: %s", csp)
+	}
+	if h.Get("Strict-Transport-Security") == "" {
+		t.Error("missing HSTS")
+	}
+	if h.Get("Cache-Control") != "no-store" {
+		t.Errorf("authenticated page Cache-Control = %q, want no-store", h.Get("Cache-Control"))
+	}
+	// The external JS the CSP now requires is actually served.
+	w = do(app, http.MethodGet, "/static/app.js", token, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "htmx:configRequest") {
+		t.Errorf("app.js = %d", w.Code)
+	}
+	// No template may carry inline script or event handlers anymore.
+	for _, name := range []string{"play.html", "set.html", "settings.html"} {
+		data, err := templateFS.Open("templates/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(data)
+		data.Close()
+		if strings.Contains(string(b), "<script>") || strings.Contains(string(b), "onsubmit=") {
+			t.Errorf("%s still has inline JS", name)
+		}
+	}
 }

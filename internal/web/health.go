@@ -43,12 +43,12 @@ func Healthz(db *sql.DB) http.HandlerFunc {
 			return
 		}
 		resp.OK, resp.LastSyncOK = true, lastOK
-		if raw, _ := store.GetSetting(db, "last_sync_counts"); raw != "" {
-			var c counts
-			if json.Unmarshal([]byte(raw), &c) == nil {
-				resp.Counts = &c
-			}
-		}
+		// Live counts (not the sync's "added this pass" numbers).
+		c := counts{}
+		_ = db.QueryRowContext(r.Context(), `SELECT count(*) FROM users WHERE deleted = 0`).Scan(&c.Users)
+		_ = db.QueryRowContext(r.Context(), `SELECT count(*) FROM requests WHERE deleted = 0`).Scan(&c.Requests)
+		_ = db.QueryRowContext(r.Context(), `SELECT count(*) FROM eligible_media`).Scan(&c.Media)
+		resp.Counts = &c
 		_ = json.NewEncoder(w).Encode(resp)
 	}
 }

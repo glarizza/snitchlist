@@ -5,10 +5,27 @@ services:
     image: seerr-guess-who:local
     env_file: .env
     ports:
-      - "8080:8080"
+      # Localhost only: the internet reaches the app through the Cloudflare
+      # tunnel (cloudflared dials 127.0.0.1), never directly (M6 hardening).
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./data:/data # local disk only — never NFS (design doc D3)
     restart: unless-stopped
+    # ---- RCE blast-radius containment (M6 hardening) ----
+    # Distroless static binary (no shell, no libc, no package manager) +
+    # nonroot user; on top of that: read-only root filesystem, zero Linux
+    # capabilities, no privilege escalation, bounded pids/memory, and a
+    # proper init for signal handling. The ONLY writable path is /data.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    pids_limit: 128
+    mem_limit: 384m
     healthcheck:
       # distroless has no shell/curl; the binary doubles as its own prober
       test: ["CMD", "/app", "-healthcheck"]

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Guess Who? — Settings</title>
+  <script src="/static/app.js"></script>
   <style>
     :root { color-scheme: dark; }
     body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
@@ -66,7 +67,7 @@
       <p><a href="/me/requests">My requests</a> — hide titles you'd rather not see in the game.</p>
       <p><a href="/me/export">Export my data</a> (JSON download).</p>
       <form method="post" action="/me/delete"
-            onsubmit="return confirm('Delete all your game data? This logs you out. Your opt-out status is kept.');">
+            data-confirm="Delete all your game data? This logs you out. Your opt-out status is kept.">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <button class="btn btn-danger" type="submit">Delete my game data</button>
       </form>

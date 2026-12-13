@@ -6,12 +6,7 @@
   <meta name="csrf-token" content="{{.CSRFToken}}">
   <title>Guess Who? — Play</title>
   <script src="/static/htmx.min.js"></script>
-  <script>
-    document.addEventListener('htmx:configRequest', function (e) {
-      e.detail.headers['X-CSRF-Token'] =
-        document.querySelector('meta[name=csrf-token]').content;
-    });
-  </script>
+  <script src="/static/app.js"></script>
   <style>
     :root { color-scheme: dark; }
     body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }

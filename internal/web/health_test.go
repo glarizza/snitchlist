@@ -36,7 +36,18 @@ func TestHealthzAfterSync(t *testing.T) {
 	if err := store.SetSetting(db, "last_sync_ok_at", "2026-12-11T21:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetSetting(db, "last_sync_counts", `{"users":3,"requests":42,"media":40}`); err != nil {
+	// Counts are now LIVE (queried, not read from the sync's report):
+	// seed a user + request + eligible media to assert against.
+	if _, err := db.Exec(`INSERT INTO users (id, display_name, request_count, deleted, synced_at)
+		VALUES (1, 'Alice', 5, 0, '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+		VALUES (1, 550, 'movie', 'Movie 550', 2020, '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at, deleted)
+		VALUES (10, 1, 1, 2, '2026-03-01T00:00:00Z', '2026-12-11T00:00:00Z', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	w := doHealth(db)
@@ -54,7 +65,7 @@ func TestHealthzAfterSync(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if !resp.OK || resp.Counts.Users != 3 || resp.Counts.Requests != 42 || resp.Counts.Media != 40 {
+	if !resp.OK || resp.Counts.Users != 1 || resp.Counts.Requests != 1 || resp.Counts.Media != 1 {
 		t.Errorf("body = %s", w.Body.String())
 	}
 }
