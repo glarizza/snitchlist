@@ -30,9 +30,9 @@ or by hand:
 Personal data must be removed before these files land in git:
 emails, avatars (URLs are fine to keep if they don't identify people), and
 `plexUsername` if it differs from `displayName`. Display names and Plex IDs
-can stay if the maintainer is comfortable — this repo stays private on their GitHub.
-When in doubt, scrub: fake names (`Player One`, `Player Two`) still exercise
-every code path.
+can stay if the maintainer is comfortable. This repo is public, so treat every
+fixture as readable by strangers: when in doubt, scrub. Fake names
+(`Player One`, `Player Two`) still exercise every code path.
 
 ## Expected files
 
