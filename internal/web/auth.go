@@ -118,6 +118,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /auth/logout", a.handleLogout)
 	mux.HandleFunc("GET /play", a.requireSession(a.handlePlay))
 	mux.HandleFunc("POST /match/start", a.requireSession(a.handleMatchStart))
+	mux.HandleFunc("GET /achievements", a.requireSession(a.handleAchievements))
 	mux.HandleFunc("POST /round", a.requireSession(a.handleRound))
 	mux.HandleFunc("GET /notice", a.requireSession(a.handleNotice))
 	mux.HandleFunc("POST /notice/ack", a.requireSession(a.handleNoticeAck))

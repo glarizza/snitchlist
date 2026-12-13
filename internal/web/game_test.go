@@ -614,3 +614,49 @@ func TestMatchRecapFlow(t *testing.T) {
 		t.Errorf("matches = %d, want 2 (finished + fresh)", matches)
 	}
 }
+
+// The leaderboard carries a 🏆×N badge tally, and /achievements shows the
+// viewer's own Hall of Fame with progress lines for locked badges.
+func TestLeaderboardTrophiesAndAchievementsPage(t *testing.T) {
+	app, db, _, token := gameWorld(t)
+
+	// Give Alice (id 1) a perfect match: five first-try correct rounds.
+	if _, err := db.Exec(`INSERT INTO matches (id, player_id, started_at, ended_at)
+		VALUES (1, 1, '2026-12-12T00:00:00Z', '2026-12-12T01:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := db.Exec(`INSERT INTO rounds
+			(id, player_id, question_type, options, answer_ids, correct, attempts, points,
+			 created_at, answered_at, match_id)
+			VALUES (?, 1, 'who_watched', '[]', '[]', 1, 1, 100,
+			        '2026-12-12T00:00:00Z', '2026-12-12T00:00:30Z', 1)`, 100+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := do(app, http.MethodGet, "/leaderboard", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("leaderboard = %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "🏆×1") {
+		t.Errorf("leaderboard missing trophy tally:\n%s", w.Body.String())
+	}
+
+	w = do(app, http.MethodGet, "/achievements", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("achievements = %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{"Perfect Match", "Streak Legend", "Speed Reader"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("achievements page missing %q", want)
+		}
+	}
+	// Bob (the session player) has played nothing: badges stay locked with
+	// progress lines, not silently missing.
+	if !strings.Contains(body, "no finished matches yet") &&
+		!strings.Contains(body, "no rounds") && !strings.Contains(body, "no ") {
+		t.Errorf("locked badges missing progress lines:\n%s", body)
+	}
+}

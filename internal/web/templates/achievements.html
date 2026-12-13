@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{.CSRFToken}}">
+  <title>SnitchList — Achievements</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+    .wrap { max-width: 30rem; margin: 0 auto; padding: 1.5rem 1rem; }
+    .card { background: #1c1c1e; border-radius: 14px; padding: 0.8rem 1.2rem; margin-bottom: 0.6rem; }
+    .card h3 { margin: 0.2rem 0; font-size: 1.05rem; }
+    .card p { margin: 0.2rem 0; color: #999; font-size: 0.9rem; }
+    .card.locked { opacity: 0.75; }
+    .card.locked h3 { color: #999; }
+    h2 { font-size: 1rem; color: #999; margin: 1.2rem 0 0.5rem; }
+    a { color: #64d2ff; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>🏆 Achievements</h1>
+    {{range .Results}}
+    <div class="card{{if not .Unlocked}} locked{{end}}">
+      <h3>{{.Emoji}} {{.Name}}{{if .Unlocked}} ✅{{end}}</h3>
+      <p>{{.Description}}</p>
+      {{if not .Unlocked}}<p class="muted" style="color:#999;font-size:0.85rem">{{.Progress}}</p>{{end}}
+    </div>
+    {{end}}
+    <p><a href="/leaderboard">← Back to the leaderboard</a></p>
+  </div>
+  {{template "footer" .}}
+</body>
+</html>

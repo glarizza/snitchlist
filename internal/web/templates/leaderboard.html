@@ -13,6 +13,7 @@
     table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
     td, th { text-align: left; padding: 0.45rem 0.4rem; border-bottom: 1px solid #2c2c2e; }
     .me { color: #e5a00d; }
+    .trophies { font-size: 0.8rem; color: #e5a00d; }
     .muted { color: #999; font-size: 0.85rem; }
     a { color: #64d2ff; }
   </style>
@@ -26,7 +27,7 @@
         {{range $i, $r := .Board}}
         <tr{{if eq $r.Name $.Me}} class="me"{{end}}>
           <td>{{add $i 1}}</td>
-          <td>{{$r.Name}}</td>
+          <td>{{$r.Name}}{{if gt $r.Trophies 0}} <span class="trophies" title="{{$r.Trophies}} achievements">🏆×{{$r.Trophies}}</span>{{end}}</td>
           <td>{{$r.Points}}</td>
           <td>{{$r.Rounds}}</td>
           <td class="muted">{{$r.Accuracy}}%</td>
