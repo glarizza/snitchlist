@@ -68,7 +68,17 @@ func (s *Service) OptOut(ctx context.Context, actorID, targetID int, detail stri
 		return err
 	}
 	// Answer-set rounds (watch engine): delete every round whose answer set
-	// or options contain the user (plan 2 privacy contract).
+	// or options contain the user (plan 2 privacy contract). Bonus rows are
+	// deleted FIRST: bonus_of is a self-FK, and a bonus that never mentions
+	// the user must not outlive its (deleted) main round.
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM rounds WHERE bonus_of IN (
+			SELECT id FROM rounds WHERE
+			  EXISTS (SELECT 1 FROM json_each(answer_ids) WHERE value = ?)
+			  OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?))`,
+		targetID, targetID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM rounds WHERE
 		  EXISTS (SELECT 1 FROM json_each(answer_ids) WHERE value = ?)
@@ -120,6 +130,15 @@ func (s *Service) HideMedia(ctx context.Context, actorID, mediaID int, scope, de
 		INSERT INTO hidden_media (media_id, hidden_by, scope, created_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(media_id, hidden_by) DO NOTHING`, mediaID, actorID, scope, s.now()); err != nil {
+		return err
+	}
+	// Bonus rows first (bonus_of self-FK): a U1 bonus may not mention the
+	// hidden title yet must not outlive the hidden title's main round.
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM rounds WHERE bonus_of IN (
+			SELECT id FROM rounds WHERE media_id = ?
+			   OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?))`,
+		mediaID, mediaID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
