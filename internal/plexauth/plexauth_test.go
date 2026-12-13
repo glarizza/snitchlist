@@ -82,7 +82,7 @@ func TestUserLookupUsesTokenHeader(t *testing.T) {
 	var gotToken string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotToken = r.Header.Get("X-Plex-Token")
-		w.Write([]byte(`{"id": 800035924, "username": "gary", "thumb": "https://x/y.jpg"}`))
+		w.Write([]byte(`{"id": 424242, "username": "plexuser", "thumb": "https://x/y.jpg"}`))
 	}))
 	defer srv.Close()
 	svc := NewHTTPService("c")
@@ -91,7 +91,7 @@ func TestUserLookupUsesTokenHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotToken != "sekret" || u.ID != 800035924 || u.Username != "gary" {
+	if gotToken != "sekret" || u.ID != 424242 || u.Username != "plexuser" {
 		t.Errorf("user = %+v token=%q", u, gotToken)
 	}
 }

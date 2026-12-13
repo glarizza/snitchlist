@@ -9,11 +9,14 @@ import (
 
 // adminUserRow is one row of the admin user list.
 type adminUserRow struct {
-	ID          int
-	DisplayName string
-	OptedOut    bool
-	IsAdmin     bool
-	Deleted     bool
+	ID             int
+	DisplayName    string // effective (override wins)
+	BaseName       string // ingested Seerr name
+	OptedOut       bool
+	IsAdmin        bool // Seerr admin bit or env list
+	IsGameAdmin    bool // game-level delegation (D20)
+	Deleted        bool
+	AccessApproved bool
 }
 
 // adminHiddenRow is one hidden-title row.
@@ -34,8 +37,9 @@ func (a *App) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := a.DB.QueryContext(r.Context(), `
-		SELECT id, display_name, opted_out, is_admin, deleted
-		FROM users ORDER BY display_name`)
+		SELECT id, COALESCE(NULLIF(display_name_override,''), display_name), display_name,
+		       opted_out, is_admin, is_game_admin, deleted, access_approved
+		FROM users ORDER BY 2`)
 	if err != nil {
 		http.Error(w, "query failed", http.StatusInternalServerError)
 		return
@@ -44,12 +48,13 @@ func (a *App) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	var users []adminUserRow
 	for rows.Next() {
 		var u adminUserRow
-		var opted, isAdmin, deleted int
-		if err := rows.Scan(&u.ID, &u.DisplayName, &opted, &isAdmin, &deleted); err != nil {
+		var opted, isAdmin, isGA, deleted, approved int
+		if err := rows.Scan(&u.ID, &u.DisplayName, &u.BaseName, &opted, &isAdmin, &isGA, &deleted, &approved); err != nil {
 			a.Log.Error("admin users scan", "error", err)
 			continue
 		}
-		u.OptedOut, u.IsAdmin, u.Deleted = opted == 1, isAdmin == 1, deleted == 1
+		u.OptedOut, u.IsAdmin, u.IsGameAdmin, u.Deleted = opted == 1, isAdmin == 1, isGA == 1, deleted == 1
+		u.AccessApproved = approved == 1
 		users = append(users, u)
 	}
 	hrows, err := a.DB.QueryContext(r.Context(), `
@@ -129,6 +134,39 @@ func (a *App) handleAdminPost(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := a.Privacy.UnhideMediaAny(r.Context(), sess.UserID, mediaID, "admin"); err != nil {
 			a.Log.Error("admin unhide", "error", err)
+		}
+	case "rename":
+		target, terr := strconv.Atoi(r.PostFormValue("user_id"))
+		err = terr
+		if err == nil {
+			err = a.Privacy.RenameUser(r.Context(), sess.UserID, target, r.PostFormValue("name"))
+		}
+		if err != nil {
+			a.Log.Error("admin rename", "error", err)
+			http.Error(w, "rename failed", http.StatusInternalServerError)
+			return
+		}
+	case "promote_admin", "demote_admin":
+		target, terr := strconv.Atoi(r.PostFormValue("user_id"))
+		err = terr
+		if err == nil {
+			err = a.Privacy.SetGameAdmin(r.Context(), sess.UserID, target, err == nil && action == "promote_admin")
+		}
+		if err != nil {
+			a.Log.Error("admin delegation", "error", err)
+			http.Error(w, "action failed", http.StatusInternalServerError)
+			return
+		}
+	case "approve":
+		target, terr := strconv.Atoi(r.PostFormValue("user_id"))
+		err = terr
+		if err == nil {
+			err = a.Privacy.ApproveUser(r.Context(), sess.UserID, target)
+		}
+		if err != nil {
+			a.Log.Error("admin approve", "error", err)
+			http.Error(w, "approve failed", http.StatusInternalServerError)
+			return
 		}
 	case "sync":
 		if a.RunSync != nil {

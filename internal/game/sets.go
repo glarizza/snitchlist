@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// SetSize is how many rounds a challenge set contains (M5, the owner revision).
+// SetSize is how many rounds a challenge set contains (M5, owner revision).
 const SetSize = 10
 
 // ErrSetComplete is returned by NextRound when a player has played every
@@ -27,7 +27,7 @@ var ErrBadMode = errors.New("unknown challenge mode")
 // identical items for every player) with per-player progress.
 //
 // Classic mode does NOT use sets: it stays the uncapped, one-round-at-a-time
-// flow (the owner, 2026-12-12: modes over a daily cap).
+// flow (owner, 2026-12-12: modes over a daily cap).
 type Sets struct {
 	DB   *sql.DB
 	Game *Game
@@ -502,7 +502,7 @@ type SetStanding struct {
 
 func (s *Sets) SetStandings(ctx context.Context, setID int) ([]SetStanding, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT r.player_id, u.display_name,
+		SELECT r.player_id, COALESCE(NULLIF(u.display_name_override,''), u.display_name),
 		       count(*),
 		       COALESCE(sum(CASE WHEN r.correct = 1 THEN 1 ELSE 0 END), 0),
 		       COALESCE(sum(r.points), 0)

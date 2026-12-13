@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -161,7 +162,7 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 		notice, firstLogin, lastLogin string
 	)
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT id, display_name, COALESCE(avatar_url,''), opted_out,
+		SELECT id, COALESCE(NULLIF(display_name_override,''), display_name), COALESCE(avatar_url,''), opted_out,
 		       hide_from_leaderboards, COALESCE(notice_ack_at,''),
 		       COALESCE(first_login_at,''), COALESCE(last_login_at,'')
 		FROM users WHERE id = ?`, userID).
@@ -217,7 +218,7 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 	}
 	qrows, err := s.DB.QueryContext(ctx, `
 		SELECT m.title, m.media_type, r.mode, COALESCE(r.daily_date,''),
-		       COALESCE(u.display_name,''), r.correct, r.points, r.created_at
+		       COALESCE(NULLIF(u.display_name_override,''), u.display_name,''), r.correct, r.points, r.created_at
 		FROM rounds r JOIN media m ON m.id = r.media_id
 		LEFT JOIN users u ON u.id = r.guessed_user_id
 		WHERE r.player_id = ?
@@ -350,4 +351,108 @@ func (s *Service) AuditList(ctx context.Context, limit int) ([]AuditEntry, error
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// RenameUser sets (or clears, with empty name) a user's display-name
+// override — the admin-curated real name (D19). Audited with old → new.
+func (s *Service) RenameUser(ctx context.Context, actorID int, targetID int, newName string) error {
+	newName = strings.TrimSpace(newName)
+	if len(newName) > 80 {
+		return errors.New("name too long")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var oldOvr, baseName sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT display_name_override, display_name FROM users WHERE id = ?`, targetID).Scan(&oldOvr, &baseName); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if newName == "" {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET display_name_override = NULL WHERE id = ?`, targetID); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET display_name_override = ? WHERE id = ?`, newName, targetID); err != nil {
+			return err
+		}
+	}
+	// Audit the previously DISPLAYED name: the override when set, else
+	// the ingested name.
+	oldName := baseName.String
+	if oldOvr.Valid && oldOvr.String != "" {
+		oldName = oldOvr.String
+	}
+	if err := s.audit(ctx, tx, actorID, "rename_user", fmt.Sprint(targetID),
+		oldName+" → "+newName); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetGameAdmin toggles the game-level admin flag (D20). Audited.
+func (s *Service) SetGameAdmin(ctx context.Context, actorID, targetID int, grant bool) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := userExists(ctx, tx, targetID); err != nil {
+		return err
+	}
+	val := 0
+	action := "demote_admin"
+	if grant {
+		val = 1
+		action = "promote_admin"
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET is_game_admin = ? WHERE id = ?`, val, targetID); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, tx, actorID, action, fmt.Sprint(targetID), ""); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ApproveUser grants access in REQUIRE_ADMIN_APPROVAL mode (D20). Audited.
+func (s *Service) ApproveUser(ctx context.Context, actorID, targetID int) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := userExists(ctx, tx, targetID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE users SET access_approved = 1, access_approved_at = ? WHERE id = ?`,
+		s.now(), targetID); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, tx, actorID, "approve_access", fmt.Sprint(targetID), ""); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AuditEvent records a privacy/access event with no transaction wrapper
+// (e.g. rejected logins from the web layer). actorID 0 = anonymous.
+func (s *Service) AuditEvent(ctx context.Context, actorID int, action, target, detail string) error {
+	var actor any
+	if actorID != 0 {
+		actor = actorID
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO audit_log (actor_id, action, target, detail, created_at)
+		VALUES (?, ?, ?, ?, ?)`, actor, action, target, detail, s.now())
+	return err
 }

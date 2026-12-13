@@ -23,9 +23,16 @@ type Config struct {
 	LogLevel        string
 	AdminSeerrIDs   []int
 	OptedOutCanPlay bool
-	MinDecoys       int
-	RoundOptions    int // options per round (answer + decoys); default 6
-	GuessesPerRound int // attempts before the answer is revealed; default 3
+	// RequireApproval parks newly-synced users until an admin approves
+	// them (D20, default off).
+	RequireApproval bool
+	// TrustProxyHeaders makes per-IP rate limits trust CF-Connecting-IP /
+	// X-Forwarded-For (deploy behind the Cloudflare tunnel; leave off when
+	// directly exposed).
+	TrustProxyHeaders bool
+	MinDecoys         int
+	RoundOptions      int // options per round (answer + decoys); default 6
+	GuessesPerRound   int // attempts before the answer is revealed; default 3
 	// Watch data (optional; design doc §18.2).
 	TautulliURL string
 	TautulliKey string
@@ -112,6 +119,20 @@ func load(getenv func(string) string) (Config, error) {
 			errs = append(errs, fmt.Sprintf("OPTED_OUT_CAN_PLAY %q is not a boolean", v))
 		} else {
 			c.OptedOutCanPlay = b
+		}
+	}
+	for _, env := range []struct {
+		key string
+		dst *bool
+	}{{"REQUIRE_ADMIN_APPROVAL", &c.RequireApproval},
+		{"TRUST_PROXY_HEADERS", &c.TrustProxyHeaders}} {
+		if v := strings.TrimSpace(getenv(env.key)); v != "" {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("%s %q is not a boolean", env.key, v))
+			} else {
+				*env.dst = b
+			}
 		}
 	}
 

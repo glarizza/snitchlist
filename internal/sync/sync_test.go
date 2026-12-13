@@ -392,3 +392,48 @@ func TestOverviewMissingTriggersRefetch(t *testing.T) {
 		t.Error("overview not repopulated")
 	}
 }
+
+func TestSyncAccessAndOverridePreserved(t *testing.T) {
+	fs := &fakeSeerr{
+		users:    []map[string]any{user(1, "Alice", 101), user(2, "Bob", 102)},
+		requests: nil,
+	}
+	s, db := newTestSyncer(t, fs)
+	ctx := context.Background()
+	if _, err := s.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// First sync: users are new → parked pending approval (D20 gate 2).
+	var approved int
+	if err := db.QueryRow(`SELECT access_approved FROM users WHERE id=1`).Scan(&approved); err != nil {
+		t.Fatal(err)
+	}
+	if approved != 0 {
+		t.Errorf("new user access_approved = %d, want 0", approved)
+	}
+	// Admin sets an override + approves.
+	if _, err := db.Exec(`UPDATE users SET display_name_override = 'Real Name', access_approved = 1 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	// Re-sync with a changed Seerr name: base updates, override and
+	// approval survive.
+	fs.users = []map[string]any{user(1, "AliceNewNick", 101), user(2, "Bob", 102)}
+	if _, err := s.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var base, ovr string
+	var appr int
+	if err := db.QueryRow(`SELECT display_name, COALESCE(display_name_override,''), access_approved FROM users WHERE id=1`).
+		Scan(&base, &ovr, &appr); err != nil {
+		t.Fatal(err)
+	}
+	if base != "AliceNewNick" {
+		t.Errorf("base name = %q, want updated", base)
+	}
+	if ovr != "Real Name" {
+		t.Errorf("override = %q, want preserved", ovr)
+	}
+	if appr != 1 {
+		t.Error("approval not preserved across sync")
+	}
+}

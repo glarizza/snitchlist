@@ -35,13 +35,20 @@
     </div>
     <div class="card">
       <h2>Users</h2>
+      <p class="muted">Shown name = override if set, else the ingested Seerr
+        name. Renames never get overwritten by sync.</p>
       <table>
-        <tr><th>User</th><th>Status</th><th></th></tr>
+        <tr><th>User</th><th>Status</th><th>Actions</th></tr>
         {{range .Users}}
         <tr>
-          <td>{{.DisplayName}}{{if .IsAdmin}} <span class="muted">(admin)</span>{{end}}</td>
+          <td>
+            {{.DisplayName}}{{if ne .DisplayName .BaseName}} <span class="muted">({{.BaseName}})</span>{{end}}
+            {{if .IsAdmin}} <span class="muted">★</span>{{end}}
+            {{if .IsGameAdmin}} <span class="muted">(game admin)</span>{{end}}
+          </td>
           <td class="muted">
             {{if .Deleted}}removed from Seerr{{else if .OptedOut}}opted out{{else}}in game{{end}}
+            {{if not .AccessApproved}}<br><span class="warn">not approved</span>{{end}}
           </td>
           <td>
             {{if not .Deleted}}
@@ -55,6 +62,32 @@
                 <input type="hidden" name="action" value="opt_out">
                 <button class="btn" type="submit">Opt out</button>
               {{end}}
+            </form>
+            <form method="post" style="display:inline">
+              <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+              <input type="hidden" name="user_id" value="{{.ID}}">
+              {{if .IsGameAdmin}}
+                <input type="hidden" name="action" value="demote_admin">
+                <button class="btn" type="submit">Demote</button>
+              {{else}}
+                <input type="hidden" name="action" value="promote_admin">
+                <button class="btn" type="submit">Make admin</button>
+              {{end}}
+            </form>
+            {{if not .AccessApproved}}
+            <form method="post" style="display:inline">
+              <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+              <input type="hidden" name="user_id" value="{{.ID}}">
+              <input type="hidden" name="action" value="approve">
+              <button class="btn" type="submit">Approve</button>
+            </form>
+            {{end}}
+            <form method="post" style="display:inline">
+              <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+              <input type="hidden" name="user_id" value="{{.ID}}">
+              <input type="hidden" name="action" value="rename">
+              <input name="name" placeholder="real name" style="width:8rem;background:#2c2c2e;border:1px solid #444;color:#eee;border-radius:6px;padding:0.25rem;">
+              <button class="btn" type="submit">Rename</button>
             </form>
             {{end}}
           </td>

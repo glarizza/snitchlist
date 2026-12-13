@@ -221,7 +221,7 @@ func (g *Game) NewRound(ctx context.Context, playerID int) (Round, error) {
 	// D12 revision made them eligible, but the playtest showed players DO
 	// remember their own requests. They surface at a 1/denom rate with
 	// denom drawn from [10..19] each round — roughly once every 10–19
-	// rounds, never a strict interval (the owner, 2026-12-11).
+	// rounds, never a strict interval (owner decision, 2026-12-11).
 	primary, secondary := g.orderOwnCandidates(list, playerID)
 	for _, c := range primary {
 		round, err := g.buildRound(ctx, playerID, c, roundMeta{mode: "classic"})
@@ -365,7 +365,7 @@ func (g *Game) RoundFromRow(ctx context.Context, roundID int) (*Round, error) {
 // request_count.
 func (g *Game) pickDecoys(ctx context.Context, playerID, mediaID, answerUserID int) ([]Option, error) {
 	rows, err := g.DB.QueryContext(ctx, `
-		SELECT u.id, u.display_name, COALESCE(u.avatar_url,''), u.request_count
+		SELECT u.id, COALESCE(NULLIF(u.display_name_override,''), u.display_name), COALESCE(u.avatar_url,''), u.request_count
 		FROM users u
 		WHERE u.deleted = 0 AND u.opted_out = 0
 		  AND u.id <> ?
@@ -512,7 +512,7 @@ func (g *Game) UseHint(ctx context.Context, roundID, playerID int) ([]Option, er
 		args = append(args, id)
 	}
 	rows, err := g.DB.QueryContext(ctx, fmt.Sprintf(
-		`SELECT id, display_name, COALESCE(avatar_url,'') FROM users WHERE id IN (%s)`, placeholders), args...)
+		`SELECT id, COALESCE(NULLIF(display_name_override,''), display_name), COALESCE(avatar_url,'') FROM users WHERE id IN (%s)`, placeholders), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -805,7 +805,7 @@ func (g *Game) optionsByID(ctx context.Context, ids []int) ([]Option, error) {
 		args = append(args, id)
 	}
 	rows, err := g.DB.QueryContext(ctx, fmt.Sprintf(
-		`SELECT id, display_name, COALESCE(avatar_url,'') FROM users WHERE id IN (%s)`, placeholders), args...)
+		`SELECT id, COALESCE(NULLIF(display_name_override,''), display_name), COALESCE(avatar_url,'') FROM users WHERE id IN (%s)`, placeholders), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -864,7 +864,7 @@ func (g *Game) totalPoints(ctx context.Context, playerID int) int {
 func (g *Game) userOption(ctx context.Context, userID int) (Option, error) {
 	var o Option
 	err := g.DB.QueryRowContext(ctx,
-		`SELECT id, display_name, COALESCE(avatar_url,'') FROM users WHERE id = ?`, userID).
+		`SELECT id, COALESCE(NULLIF(display_name_override,''), display_name), COALESCE(avatar_url,'') FROM users WHERE id = ?`, userID).
 		Scan(&o.UserID, &o.DisplayName, &o.AvatarURL)
 	return o, err
 }
@@ -874,11 +874,11 @@ func (g *Game) userOption(ctx context.Context, userID int) (Option, error) {
 // opted out.
 func (g *Game) coRequesters(ctx context.Context, mediaID, answerUserID int) []Option {
 	rows, err := g.DB.QueryContext(ctx, `
-		SELECT DISTINCT u.id, u.display_name, COALESCE(u.avatar_url,'')
+		SELECT DISTINCT u.id, COALESCE(NULLIF(u.display_name_override,''), u.display_name), COALESCE(u.avatar_url,'')
 		FROM requests r
 		JOIN users u ON u.id = r.requested_by
 		WHERE r.media_id = ? AND r.deleted = 0 AND r.status <> 3 AND r.requested_by <> ?
-		ORDER BY u.display_name`, mediaID, answerUserID)
+		ORDER BY 2`, mediaID, answerUserID)
 	if err != nil {
 		return nil
 	}

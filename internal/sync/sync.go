@@ -173,8 +173,8 @@ func (s *Syncer) applyUsers(ctx context.Context, tx *sql.Tx, users []seerr.User,
 			admin = 1
 		}
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO users (id, plex_id, display_name, avatar_url, email, is_admin, request_count, deleted, synced_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+			INSERT INTO users (id, plex_id, display_name, avatar_url, email, is_admin, request_count, deleted, access_approved, synced_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				plex_id = excluded.plex_id,
 				display_name = excluded.display_name,
@@ -183,6 +183,8 @@ func (s *Syncer) applyUsers(ctx context.Context, tx *sql.Tx, users []seerr.User,
 				is_admin = excluded.is_admin,
 				request_count = excluded.request_count,
 				deleted = 0,
+				-- access_approved and display_name_override are NEVER
+				-- overwritten by sync (D19/D20).
 				synced_at = excluded.synced_at`,
 			u.ID, u.PlexID, u.DisplayName, nullIfEmpty(u.Avatar), nullIfEmpty(u.Email),
 			admin, u.RequestCount, ts)

@@ -49,6 +49,17 @@ type App struct {
 	// Admin policy (design doc §11).
 	AdminSeerrIDs   []int
 	OptedOutCanPlay bool
+	// RequireApproval parks newly-synced users until an admin approves
+	// them (D20, default off).
+	RequireApproval bool
+	// TrustProxyHeaders makes client-IP rate limits read
+	// CF-Connecting-IP / X-Forwarded-For (deploy behind Cloudflare tunnel;
+	// off when the app is directly exposed).
+	TrustProxyHeaders bool
+	// AuthLimiter and GlobalLimiter are per-IP blunt-force protection
+	// (§18.6). Nil disables.
+	AuthLimiter   *IPLimiter
+	GlobalLimiter *IPLimiter
 
 	clientID     string
 	pinCreatedAt sync.Map // pinID → time.Time
@@ -98,8 +109,8 @@ func (a *App) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", Healthz(a.DB))
 	mux.HandleFunc("GET /", a.handleIndex)
-	mux.HandleFunc("GET /auth/plex/start", a.handlePlexStart)
-	mux.HandleFunc("GET /auth/callback", a.handlePlexCallback)
+	mux.HandleFunc("GET /auth/plex/start", a.limitIP(a.AuthLimiter, a.handlePlexStart))
+	mux.HandleFunc("GET /auth/callback", a.limitIP(a.AuthLimiter, a.handlePlexCallback))
 	mux.HandleFunc("POST /auth/logout", a.handleLogout)
 	mux.HandleFunc("GET /play", a.requireSession(a.handlePlay))
 	mux.HandleFunc("POST /round", a.requireSession(a.handleRound))
@@ -128,11 +139,15 @@ func (a *App) Routes() http.Handler {
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
 	// Middleware order (outermost first): logging → security headers →
-	// https enforcement → session/CSRF → panic recovery → routes.
+	// https enforcement → global IP limit → session/CSRF → panic recovery →
+	// routes.
+	var handler http.Handler = withSession(a.DB, a.Sessions, recoverer(a.Log, mux))
+	if a.GlobalLimiter != nil {
+		handler = a.limitIP(a.GlobalLimiter, handler.ServeHTTP)
+	}
 	return logging(a.Log,
 		securityHeaders(
-			httpsRedirect(a.AppURL,
-				withSession(a.DB, a.Sessions, recoverer(a.Log, mux)))))
+			httpsRedirect(a.AppURL, handler)))
 }
 
 // ClientID exposes the stable Plex client identifier for the plexauth service.
@@ -224,8 +239,28 @@ func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if userID == 0 {
+		// Rejected login (D20 gate 1): no session, audited, logged.
+		a.Log.Warn("login rejected: plex account not in seerr users",
+			"plex_id", plexUser.ID)
+		if a.Privacy != nil {
+			_ = a.Privacy.AuditEvent(r.Context(), 0, "login_rejected",
+				strconv.FormatInt(plexUser.ID, 10), "unknown plex account")
+		}
 		a.render(w, r, "rejected.html", nil)
 		return
+	}
+	if a.RequireApproval {
+		var approved int
+		if err := a.DB.QueryRowContext(r.Context(),
+			`SELECT access_approved FROM users WHERE id = ?`, userID).Scan(&approved); err == nil && approved != 1 {
+			a.Log.Info("login parked: approval required", "user", userID)
+			if a.Privacy != nil {
+				_ = a.Privacy.AuditEvent(r.Context(), userID, "login_blocked",
+					strconv.Itoa(userID), "approval required")
+			}
+			a.render(w, r, "pending.html", map[string]any{"Name": a.userBaseName(r, userID)})
+			return
+		}
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)

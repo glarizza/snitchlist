@@ -855,3 +855,51 @@ func TestRevealRequesterWatchLines(t *testing.T) {
 		})
 	}
 }
+
+func TestDisplayNameOverrideRenderedInOptions(t *testing.T) {
+	db, g := baseWorld(t)
+	// Alice gets a real-name override; it must show in round options.
+	if _, err := db.Exec(`UPDATE users SET display_name_override = 'Alice Realname' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	round, err := g.NewRound(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force Alice into the options: if she's the answer or a decoy her
+	// override must render. Otherwise regenerate until she appears.
+	found := false
+	for i := 0; i < 20 && !found; i++ {
+		if round.AnswerUserID == 1 {
+			found = true
+			break
+		}
+		for _, o := range round.Options {
+			if o.UserID == 1 {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		round, err = g.NewRound(context.Background(), 2)
+		if err != nil {
+			break
+		}
+	}
+	if !found {
+		t.Skip("Alice never drawn as answer/decoy in 20 rounds")
+	}
+	for _, o := range round.Options {
+		if o.UserID == 1 && o.DisplayName != "Alice Realname" {
+			t.Errorf("Alice rendered as %q, want override", o.DisplayName)
+		}
+	}
+	// And no option may leak the pre-override name when overridden.
+	for _, o := range round.Options {
+		if o.UserID == 1 && o.DisplayName == "Alice" {
+			t.Error("ingested name leaked despite override")
+		}
+	}
+}

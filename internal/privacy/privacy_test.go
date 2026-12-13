@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -270,4 +271,109 @@ func TestOptOutUserExcludedFromDecoys(t *testing.T) {
 		t.Errorf("eligible = %d", eligible)
 	}
 	_ = time.Now
+}
+
+func TestRenameUserOverrideAndAudit(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Nickname")
+	s := &Service{DB: db}
+	ctx := context.Background()
+
+	// Rename sets the override; audit records old → new.
+	if err := s.RenameUser(ctx, 1, 1, "Real Name"); err != nil {
+		t.Fatal(err)
+	}
+	var override, base string
+	db.QueryRow(`SELECT display_name_override, display_name FROM users WHERE id=1`).
+		Scan(&override, &base)
+	if override != "Real Name" || base != "Nickname" {
+		t.Errorf("override=%q base=%q", override, base)
+	}
+	var detail string
+	db.QueryRow(`SELECT detail FROM audit_log WHERE action='rename_user' ORDER BY id DESC LIMIT 1`).Scan(&detail)
+	if detail != "Nickname → Real Name" {
+		t.Errorf("audit detail = %q", detail)
+	}
+	// Renaming again audits from the current override.
+	if err := s.RenameUser(ctx, 1, 1, "Better Name"); err != nil {
+		t.Fatal(err)
+	}
+	db.QueryRow(`SELECT detail FROM audit_log WHERE action='rename_user' ORDER BY id DESC LIMIT 1`).Scan(&detail)
+	if detail != "Real Name → Better Name" {
+		t.Errorf("second audit detail = %q", detail)
+	}
+	// Empty name clears the override.
+	if err := s.RenameUser(ctx, 1, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	db.QueryRow(`SELECT display_name_override FROM users WHERE id=1`).Scan(&override)
+	if override != "" && override != "NULL-placeholder" {
+		// NULL scans into "" for a plain string? verify via NULL-able:
+		var o sql.NullString
+		db.QueryRow(`SELECT display_name_override FROM users WHERE id=1`).Scan(&o)
+		if o.Valid {
+			t.Errorf("override not cleared: %q", o.String)
+		}
+	}
+	// Unknown user and overlong names are rejected.
+	if err := s.RenameUser(ctx, 1, 99, "X"); err == nil {
+		t.Error("rename of unknown user succeeded")
+	}
+	if err := s.RenameUser(ctx, 1, 1, strings.Repeat("x", 81)); err == nil {
+		t.Error("overlong name accepted")
+	}
+}
+
+func TestSetGameAdminAndApprove(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Admin")
+	newUser(t, db, 2, "Other")
+	s := &Service{DB: db}
+	ctx := context.Background()
+	if err := s.SetGameAdmin(ctx, 1, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	var ga int
+	db.QueryRow(`SELECT is_game_admin FROM users WHERE id=2`).Scan(&ga)
+	if ga != 1 {
+		t.Error("promote failed")
+	}
+	if err := s.SetGameAdmin(ctx, 1, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	db.QueryRow(`SELECT is_game_admin FROM users WHERE id=2`).Scan(&ga)
+	if ga != 0 {
+		t.Error("demote failed")
+	}
+	var audits int
+	db.QueryRow(`SELECT count(*) FROM audit_log WHERE action IN ('promote_admin','demote_admin')`).Scan(&audits)
+	if audits != 2 {
+		t.Errorf("audits = %d, want 2", audits)
+	}
+	// Approve sets the flag + timestamp and audits.
+	if err := s.ApproveUser(ctx, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	var approved int
+	var at sql.NullString
+	db.QueryRow(`SELECT access_approved, access_approved_at FROM users WHERE id=2`).Scan(&approved, &at)
+	if approved != 1 || !at.Valid {
+		t.Error("approve failed")
+	}
+	db.QueryRow(`SELECT count(*) FROM audit_log WHERE action='approve_access'`).Scan(&audits)
+	if audits != 1 {
+		t.Error("approve not audited")
+	}
+	if err := s.ApproveUser(ctx, 1, 99); err == nil {
+		t.Error("approve of unknown user succeeded")
+	}
+	// AuditEvent with no actor (rejected logins).
+	if err := s.AuditEvent(ctx, 0, "login_rejected", "31337", "unknown plex account"); err != nil {
+		t.Fatal(err)
+	}
+	var actor sql.NullInt64
+	db.QueryRow(`SELECT actor_id FROM audit_log WHERE action='login_rejected'`).Scan(&actor)
+	if actor.Valid {
+		t.Error("anonymous event has an actor")
+	}
 }

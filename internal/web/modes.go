@@ -148,7 +148,7 @@ func (a *App) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 	// rows are open deadlocks single-connection pools.
 	me := sessDisplayName(a, sess.UserID)
 	rows, err := a.DB.QueryContext(r.Context(), `
-		SELECT u.display_name,
+		SELECT COALESCE(NULLIF(u.display_name_override,''), u.display_name),
 		       COALESCE(sum(r.points), 0),
 		       count(*),
 		       COALESCE(sum(CASE WHEN r.correct = 1 THEN 1 ELSE 0 END), 0),
@@ -158,7 +158,6 @@ func (a *App) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		GROUP BY u.id
 		ORDER BY sum(r.points) DESC, count(*) ASC, u.display_name`)
 	if err != nil {
-		a.Log.Error("leaderboard", "error", err)
 		http.Error(w, "leaderboard failed", http.StatusInternalServerError)
 		return
 	}
@@ -186,7 +185,7 @@ func (a *App) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 
 func sessDisplayName(a *App, userID int) string {
 	var name string
-	_ = a.DB.QueryRow(`SELECT display_name FROM users WHERE id = ?`, userID).Scan(&name)
+	_ = a.DB.QueryRow(`SELECT COALESCE(NULLIF(display_name_override,''), display_name) FROM users WHERE id = ?`, userID).Scan(&name)
 	return name
 }
 

@@ -25,7 +25,7 @@ func (a *App) loadFlags(sess Session) (userFlags, error) {
 	var opted, hideLB, isAdmin int
 	var notice string
 	err := a.DB.QueryRow(`
-		SELECT id, display_name, opted_out, hide_from_leaderboards,
+		SELECT id, COALESCE(NULLIF(display_name_override,''), display_name), opted_out, hide_from_leaderboards,
 		       COALESCE(notice_ack_at,''), is_admin
 		FROM users WHERE id = ?`, sess.UserID).
 		Scan(&f.ID, &f.DisplayName, &opted, &hideLB, &notice, &isAdmin)
@@ -40,7 +40,8 @@ func (a *App) loadFlags(sess Session) (userFlags, error) {
 }
 
 // isAdmin reports whether the session user may perform admin actions:
-// Seerr admin bit, or listed in ADMIN_SEERR_IDS.
+// Seerr admin bit, game-level admin flag (D20), or listed in
+// ADMIN_SEERR_IDS.
 func (a *App) isAdmin(sess Session) bool {
 	for _, id := range a.AdminSeerrIDs {
 		if id == sess.UserID {
@@ -48,8 +49,15 @@ func (a *App) isAdmin(sess Session) bool {
 		}
 	}
 	var n int
-	_ = a.DB.QueryRow(`SELECT count(*) FROM users WHERE id = ? AND is_admin = 1`, sess.UserID).Scan(&n)
+	_ = a.DB.QueryRow(`SELECT count(*) FROM users WHERE id = ? AND (is_admin = 1 OR is_game_admin = 1)`, sess.UserID).Scan(&n)
 	return n == 1
+}
+
+// userBaseName reads a user's ingested display name (for the pending page).
+func (a *App) userBaseName(r *http.Request, userID int) string {
+	var name string
+	_ = a.DB.QueryRowContext(r.Context(), `SELECT display_name FROM users WHERE id = ?`, userID).Scan(&name)
+	return name
 }
 
 // blockedForOptOut renders the OPTED_OUT_CAN_PLAY gate. Returns true when

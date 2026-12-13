@@ -120,6 +120,12 @@ func run() error {
 	app.Sets = &game.Sets{DB: db, Game: app.Game, Loc: tzLoc}
 	app.AdminSeerrIDs = cfg.AdminSeerrIDs
 	app.OptedOutCanPlay = cfg.OptedOutCanPlay
+	app.RequireApproval = cfg.RequireApproval
+	app.TrustProxyHeaders = cfg.TrustProxyHeaders
+	// Per-IP blunt-force protection (§18.6): login endpoints get a tight
+	// limit; everything else a generous global cap.
+	app.AuthLimiter = web.NewIPLimit(20, time.Minute)
+	app.GlobalLimiter = web.NewIPLimit(600, time.Minute)
 	app.RunSync = func() {
 		runCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()

@@ -147,3 +147,30 @@ func TestRoundFilter(t *testing.T) {
 		t.Error("ROUND_FILTER=popular should be rejected")
 	}
 }
+
+func TestAccessEnvParsing(t *testing.T) {
+	env := fullEnv()
+	env["REQUIRE_ADMIN_APPROVAL"] = "true"
+	env["TRUST_PROXY_HEADERS"] = "1"
+	c, err := load(getenvFrom(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.RequireApproval || !c.TrustProxyHeaders {
+		t.Errorf("RequireApproval=%v TrustProxyHeaders=%v", c.RequireApproval, c.TrustProxyHeaders)
+	}
+	// Defaults are off.
+	c, err = load(getenvFrom(fullEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RequireApproval || c.TrustProxyHeaders {
+		t.Error("access flags default on")
+	}
+	// Bad bool is rejected.
+	env = fullEnv()
+	env["REQUIRE_ADMIN_APPROVAL"] = "maybe"
+	if _, err := load(getenvFrom(env)); err == nil || !strings.Contains(err.Error(), "REQUIRE_ADMIN_APPROVAL") {
+		t.Errorf("bad bool: %v", err)
+	}
+}

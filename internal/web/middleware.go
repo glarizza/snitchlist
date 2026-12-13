@@ -3,7 +3,11 @@ package web
 import (
 	"context"
 	"database/sql"
+	"net"
 	"net/http"
+	"strings"
+	"sync"
+	"time"
 )
 
 type ctxKey int
@@ -47,4 +51,67 @@ func withSession(db *sql.DB, s *Sessions, next http.Handler) http.Handler {
 func sessionFrom(ctx context.Context) (Session, bool) {
 	sess, ok := ctx.Value(ctxSession).(Session)
 	return sess, ok
+}
+
+// ipLimiter is a fixed-window per-IP limiter keyed by client IP string
+// (M6 §18.6: blunt-force protection for login endpoints and a generous
+// global cap).
+type IPLimiter struct {
+	mu      sync.Mutex
+	windows map[string]*window
+	limit   int
+	window  time.Duration
+}
+
+// NewIPLimit builds a per-IP fixed-window limiter.
+func NewIPLimit(limit int, win time.Duration) *IPLimiter {
+	return &IPLimiter{windows: map[string]*window{}, limit: limit, window: win}
+}
+
+func (l *IPLimiter) allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	w, ok := l.windows[key]
+	if !ok || now.Sub(w.start) >= l.window {
+		// Opportunistic cleanup keeps the map bounded.
+		if len(l.windows) > 4096 {
+			l.windows = map[string]*window{}
+		}
+		l.windows[key] = &window{start: now, count: 1}
+		return true
+	}
+	w.count++
+	return w.count <= l.limit
+}
+
+// limitIP wraps a handler with a per-IP rate limit; 429 when exceeded.
+func (a *App) limitIP(l *IPLimiter, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if l == nil || l.allow(clientIP(r, a.TrustProxyHeaders)) {
+			next(w, r)
+			return
+		}
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}
+}
+
+// clientIP extracts the client address. Behind the Cloudflare tunnel the
+// real client is in CF-Connecting-IP; trusting proxy headers is opt-in
+// (TrustProxyHeaders) so a directly-exposed instance can't be spoofed
+// around the limits.
+func clientIP(r *http.Request, trustProxy bool) string {
+	if trustProxy {
+		if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
+			return ip
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			return strings.TrimSpace(strings.Split(xff, ",")[0])
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }

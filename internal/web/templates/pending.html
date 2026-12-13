@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guess Who? — Waiting for approval</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+    .wrap { max-width: 30rem; margin: 0 auto; padding: 1.5rem 1rem; }
+    .card { background: #1c1c1e; border-radius: 14px; padding: 1.2rem; text-align: center; }
+    .muted { color: #999; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>🕰️ Hang tight{{if .Name}}, {{.Name}}{{end}}</h1>
+      <p>You're on the server, but this game needs a quick thumbs-up from
+         an admin before you can play.</p>
+      <p class="muted">You'll get in as soon as someone approves you —
+         try again in a few minutes.</p>
+    </div>
+  </div>
+</body>
+</html>

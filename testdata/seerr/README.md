@@ -1,4 +1,4 @@
-# Fixture capture — Where the owner drops the Seerr data
+# Fixture capture — where the maintainer drops the Seerr data
 
 Recorded API responses from the live Seerr instance, used as test fixtures
 (design doc §13). Tests replay these; nothing here is fetched live in CI.
@@ -30,7 +30,7 @@ or by hand:
 Personal data must be removed before these files land in git:
 emails, avatars (URLs are fine to keep if they don't identify people), and
 `plexUsername` if it differs from `displayName`. Display names and Plex IDs
-can stay if the owner is comfortable — this repo stays private on his GitHub.
+can stay if the maintainer is comfortable — this repo stays private on their GitHub.
 When in doubt, scrub: fake names (`Player One`, `Player Two`) still exercise
 every code path.
 
