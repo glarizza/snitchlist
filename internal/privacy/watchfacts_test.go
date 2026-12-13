@@ -200,3 +200,52 @@ func TestHideDeletesOrphanedBonusRows(t *testing.T) {
 		t.Errorf("rounds left after hide: %d, want 0", n)
 	}
 }
+
+// The admin audit log shows NAMES, not ids or struct dumps: actor and
+// target resolved, human-formatted timestamp, rename detail visible.
+func TestAuditListResolvesNames(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	m := seedMedia(t, db, 550, "Fight Club")
+	svc := &Service{DB: db}
+	if err := svc.RenameUser(context.Background(), 1, 2, "Bobby"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.HideMedia(context.Background(), 1, m, "requester", "test"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := svc.AuditList(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) < 2 {
+		t.Fatalf("entries = %d", len(entries))
+	}
+	var rename, hide *AuditEntry
+	for i := range entries {
+		switch entries[i].Action {
+		case "rename_user":
+			rename = &entries[i]
+		case "hide_media":
+			hide = &entries[i]
+		}
+	}
+	if rename == nil || hide == nil {
+		t.Fatalf("missing actions: %+v", entries)
+	}
+	// Target resolves to the CURRENT name; the old name lives in the detail.
+	if rename.ActorName != "Alice" || rename.TargetName != "Bobby" {
+		t.Errorf("rename names = %q/%q, want Alice/Bobby", rename.ActorName, rename.TargetName)
+	}
+	if rename.Detail.String != "Bob → Bobby" {
+		t.Errorf("rename detail = %q, want 'Bob → Bobby'", rename.Detail.String)
+	}
+	if hide.TargetName != "Fight Club" {
+		t.Errorf("hide target = %q, want the media title", hide.TargetName)
+	}
+	// Timestamp is human-formatted (no nanoseconds).
+	if len(rename.CreatedAt) != len("2026-12-12 00:00:00Z") {
+		t.Errorf("CreatedAt = %q, want second precision", rename.CreatedAt)
+	}
+}

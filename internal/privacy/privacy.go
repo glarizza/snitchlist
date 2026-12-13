@@ -8,6 +8,7 @@
 package privacy
 
 import (
+	"strconv"
 	"context"
 	"database/sql"
 	"errors"
@@ -407,17 +408,22 @@ func (s *Service) AckNotice(ctx context.Context, userID int) error {
 	return tx.Commit()
 }
 
-// AuditEntry is one audit log row.
+// AuditEntry is one audit log row, with resolved display names (the admin
+// page shows names, not ids — playtest feedback) and a human-friendly
+// timestamp.
 type AuditEntry struct {
-	ID        int
-	ActorID   sql.NullInt64
-	Action    string
-	Target    sql.NullString
-	Detail    sql.NullString
-	CreatedAt string
+	ID         int
+	ActorID    sql.NullInt64
+	Action     string
+	Target     sql.NullString
+	Detail     sql.NullString
+	CreatedAt  string // formatted: 2006-01-02 15:04:05Z
+	ActorName  string
+	TargetName string // resolved when the target is a user or media id
 }
 
-// AuditList returns the most recent audit entries.
+// AuditList returns the most recent audit entries, with actor/target names
+// resolved and timestamps formatted for humans.
 func (s *Service) AuditList(ctx context.Context, limit int) ([]AuditEntry, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id, actor_id, action, COALESCE(target,''), COALESCE(detail,''), created_at
@@ -432,9 +438,74 @@ func (s *Service) AuditList(ctx context.Context, limit int) ([]AuditEntry, error
 		if err := rows.Scan(&e.ID, &e.ActorID, &e.Action, &e.Target, &e.Detail, &e.CreatedAt); err != nil {
 			return nil, err
 		}
+		if t, err := time.Parse(time.RFC3339Nano, e.CreatedAt); err == nil {
+			e.CreatedAt = t.UTC().Format("2006-01-02 15:04:05Z")
+		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	// Resolve ids → display names. Target ids live in TWO namespaces
+	// (user ids for user actions, media ids for media actions), so the
+	// resolution is action-aware — not guess-by-existence.
+	userActions := map[string]bool{
+		"opt_out": true, "opt_in": true, "rename_user": true,
+		"approve_access": true, "set_game_admin": true, "delete_data": true,
+		"export": true, "notice_ack": true,
+	}
+	userIDs := map[int]bool{}
+	for _, e := range out {
+		if e.ActorID.Valid {
+			userIDs[int(e.ActorID.Int64)] = true
+		}
+		if e.Target.Valid && userActions[e.Action] {
+			if id, err := strconv.Atoi(e.Target.String); err == nil {
+				userIDs[id] = true
+			}
+		}
+	}
+	userNames := map[int]string{}
+	for id := range userIDs {
+		var name string
+		_ = s.DB.QueryRowContext(ctx, `
+			SELECT COALESCE(NULLIF(display_name_override,''), display_name)
+			FROM users WHERE id = ?`, id).Scan(&name)
+		userNames[id] = name
+	}
+	mediaTitles := map[int]string{}
+	for _, e := range out {
+		if !e.Target.Valid || userActions[e.Action] {
+			continue
+		}
+		if id, err := strconv.Atoi(e.Target.String); err == nil {
+			if _, done := mediaTitles[id]; !done {
+				var title string
+				_ = s.DB.QueryRowContext(ctx,
+					`SELECT COALESCE(title,'') FROM media WHERE id = ?`, id).Scan(&title)
+				mediaTitles[id] = title
+			}
+		}
+	}
+	for i := range out {
+		e := &out[i]
+		if e.ActorID.Valid {
+			e.ActorName = userNames[int(e.ActorID.Int64)]
+		}
+		if e.Target.Valid {
+			if id, err := strconv.Atoi(e.Target.String); err == nil {
+				if userActions[e.Action] {
+					e.TargetName = userNames[id]
+				} else {
+					e.TargetName = mediaTitles[id]
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // RenameUser sets (or clears, with empty name) a user's display-name

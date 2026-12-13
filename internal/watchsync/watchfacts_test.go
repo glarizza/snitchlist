@@ -287,3 +287,39 @@ func TestWatchFactsGrainContract(t *testing.T) {
 		}
 	}
 }
+// Permanently-failing metadata keys are negatively cached for the TTL:
+// the first sync pays the failed lookup, later syncs skip it entirely
+// (playtest incident: ~475 orphaned keys re-fetched with 200ms throttle
+// every sync, wasting ~95s and starving gameplay writes).
+func TestFailedKeysAreNegativelyCached(t *testing.T) {
+	db := testDB(t)
+	show := seedMedia(t, db, 1396, "tv", "Breaking Bad")
+	seedUser(t, db, 1, 11, false)
+	f := &fakeTautulli{
+		history: []map[string]any{
+			rowEp(201, 300, 199, 1797000300, 11),
+			rowEp(202, 999, 199, 1797000400, 11), // orphaned season key
+		},
+		metaByKeys:   map[int][]string{199: {"tmdb://1396"}},
+		seasonTitles: map[int]string{300: "Season 1"},
+		errorKeys:    map[int]bool{999: true},
+	}
+	s := newSyncer(t, db, f)
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	hits := f.metaHits.Load()
+	if hits == 0 {
+		t.Fatal("no metadata lookups happened")
+	}
+	if _, err := s.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.metaHits.Load() != hits {
+		t.Errorf("failed key re-fetched on second sync: %d -> %d", hits, f.metaHits.Load())
+	}
+	// The good season still produced its fact.
+	if facts := watchedFacts(t, db); len(facts) != 1 || facts[0].MediaID != show {
+		t.Errorf("facts = %+v", facts)
+	}
+}

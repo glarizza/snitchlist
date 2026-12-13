@@ -252,21 +252,21 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		}
 	}
 
-	// 2. Map Plex keys → media rows via the cache, fetching Tautulli
-	//    metadata GUIDs only for uncached keys (rate-limited).
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return res, err
-	}
-	defer tx.Rollback() //nolint:errcheck
-
+	// 2. PHASE A — resolve Plex keys → media rows (network-bound,
+	//    autocommit per cache write). This runs OUTSIDE the application
+	//    transaction on purpose: metadata lookups are slow (throttled),
+	//    and holding the write lock for minutes starved every gameplay
+	//    write (playtest incident, 2026-12-12: guesses hung during sync).
+	//    Failed keys are negatively cached (key_failures, 24h TTL).
 	mediaAgg := map[int]*agg{}
+	resolved := map[int]int{} // plex key → media id (0 = failed/unknown)
 	for key, a := range perKey {
-		mediaID, err := s.mapKey(ctx, tx, key)
+		mediaID, err := s.mapKey(ctx, key)
 		if err != nil {
 			s.logger().Warn("key mapping failed", "key", key, "error", err)
 			continue
 		}
+		resolved[key] = mediaID
 		if mediaID == 0 {
 			continue // unknown to our media table
 		}
@@ -288,6 +288,33 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			dst.first = a.first
 		}
 	}
+	// Pre-resolve season numbers for every fact key (also network).
+	seasonNums := map[int]int{}
+	for _, facts := range perUser {
+		for fk, fa := range facts {
+			if fa.show == 0 {
+				continue
+			}
+			if _, done := seasonNums[fk]; done {
+				continue
+			}
+			sec, err := s.mapSeason(ctx, fk)
+			if err != nil {
+				s.logger().Warn("season mapping failed", "key", fk, "error", err)
+				sec = 0
+			}
+			seasonNums[fk] = sec // 0 = failed/skip
+		}
+	}
+
+	// 3. PHASE B — ONE short transaction, pure SQL: apply every aggregate
+	//    and fact atomically. No network calls in here; the write lock is
+	//    held for milliseconds, never minutes.
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return res, err
+	}
+	defer tx.Rollback() //nolint:errcheck
 
 	// 3. Upsert aggregates with per-item requester facts; drop rows that no
 	// longer have any history.
@@ -374,7 +401,7 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		s.recordError(err)
 		return res, err
 	}
-	facts, err := s.writeFacts(ctx, tx, perUser, plexToUser, optedOut, ts)
+	facts, err := s.writeFacts(ctx, tx, perUser, plexToUser, optedOut, resolved, seasonNums, ts)
 	if err != nil {
 		s.recordError(err)
 		return res, err
@@ -405,12 +432,14 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 var seasonNumRE = regexp.MustCompile(`(?i)^\s*season\s+(\d+)\s*$`)
 
 // writeFacts upserts (user, season/movie) facts and returns how many were
-// written. Movies land at season 0 (the primary-key sentinel); shows resolve
-// the season number through the season_key_map cache, fetching Tautulli
-// metadata only for uncached season keys.
+// written. PURE SQL — key/season resolution happens in phase A (the
+// resolved / seasonNums maps are passed in), so this runs inside the short
+// phase-B transaction without any network calls. Movies land at season 0
+// (the primary-key sentinel).
 func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
 	perUser map[int64]map[int]*factAgg,
-	plexToUser map[int64]int, optedOut map[int]bool, ts string) (int, error) {
+	plexToUser map[int64]int, optedOut map[int]bool,
+	resolved map[int]int, seasonNums map[int]int, ts string) (int, error) {
 	written := 0
 	upsert := func(uid, mediaID, season int, episodes any, first, last time.Time) error {
 		_, err := tx.ExecContext(ctx, `
@@ -439,26 +468,19 @@ func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
 			var mediaID, season int
 			var episodes any
 			if fa.show == 0 {
-				// Movie: fact key is the movie's rating key.
-				mid, err := s.mapKey(ctx, tx, factKey)
-				if err != nil {
-					s.logger().Warn("fact movie key mapping failed", "key", factKey, "error", err)
-					continue
-				}
+				// Movie: fact key is the movie's rating key (resolved in phase A).
+				mid := resolved[factKey]
 				if mid == 0 {
 					continue
 				}
 				mediaID, season = mid, 0
 			} else {
-				sec, err := s.mapSeason(ctx, tx, factKey)
-				if err != nil || sec == 0 {
-					if err != nil {
-						s.logger().Warn("season mapping failed", "key", factKey, "error", err)
-					}
+				sec := seasonNums[factKey]
+				if sec == 0 {
 					continue
 				}
-				mid, err := s.mapKey(ctx, tx, fa.show)
-				if err != nil || mid == 0 {
+				mid := resolved[fa.show]
+				if mid == 0 {
 					continue
 				}
 				mediaID, season = mid, sec
@@ -475,10 +497,13 @@ func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
 
 // mapSeason resolves a season rating key to its season number, caching the
 // result in season_key_map. Returns 0 when the title is not "Season N" or
-// the show is unknown to the media table.
-func (s *Syncer) mapSeason(ctx context.Context, tx *sql.Tx, key int) (int, error) {
+// the show is unknown to the media table. Runs on the pool (autocommit).
+func (s *Syncer) mapSeason(ctx context.Context, key int) (int, error) {
+	if s.keyRecentlyFailed(ctx, key) {
+		return 0, nil
+	}
 	var season int
-	err := tx.QueryRowContext(ctx,
+	err := s.DB.QueryRowContext(ctx,
 		`SELECT season FROM season_key_map WHERE plex_key = ?`, key).
 		Scan(&season)
 	if err == nil {
@@ -489,8 +514,10 @@ func (s *Syncer) mapSeason(ctx context.Context, tx *sql.Tx, key int) (int, error
 	}
 	title, _, err := s.Client.SeasonInfo(ctx, key)
 	if err != nil {
+		s.recordKeyFailure(ctx, key)
 		return 0, err
 	}
+	s.clearKeyFailure(ctx, key)
 	m := seasonNumRE.FindStringSubmatch(title)
 	if m == nil {
 		s.logger().Warn("season title not parsable; skipping fact", "key", key, "title", title)
@@ -500,7 +527,7 @@ func (s *Syncer) mapSeason(ctx context.Context, tx *sql.Tx, key int) (int, error
 		return 0, nil
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx,
+	if _, err := s.DB.ExecContext(ctx,
 		`INSERT INTO season_key_map (plex_key, season, synced_at)
 		 VALUES (?, ?, ?)
 		 ON CONFLICT(plex_key) DO UPDATE SET season = excluded.season, synced_at = excluded.synced_at`,
@@ -533,14 +560,46 @@ func (s *Syncer) historyWithRetry(ctx context.Context, start int) ([]tautulli.Hi
 	return s.Client.History(ctx, start, s.page())
 }
 
+// keyFailureTTL: a key whose metadata lookup FAILED is skipped for this
+// long, then retried once. The live instance permanently 400s ~475
+// orphaned history keys; retrying them every sync wasted ~95s per pass
+// (playtest incident, 2026-12-12).
+const keyFailureTTL = 24 * time.Hour
+
+// keyRecentlyFailed reports whether the key's last metadata failure is
+// within the TTL (skip it).
+func (s *Syncer) keyRecentlyFailed(ctx context.Context, key int) bool {
+	cutoff := time.Now().UTC().Add(-keyFailureTTL).Format(time.RFC3339Nano)
+	var n int
+	_ = s.DB.QueryRowContext(ctx,
+		`SELECT count(*) FROM key_failures WHERE plex_key = ? AND failed_at > ?`,
+		key, cutoff).Scan(&n)
+	return n > 0
+}
+
+func (s *Syncer) recordKeyFailure(ctx context.Context, key int) {
+	_, _ = s.DB.ExecContext(ctx, `
+		INSERT INTO key_failures (plex_key, failed_at) VALUES (?, ?)
+		ON CONFLICT(plex_key) DO UPDATE SET failed_at = excluded.failed_at`,
+		key, time.Now().UTC().Format(time.RFC3339Nano))
+}
+
+func (s *Syncer) clearKeyFailure(ctx context.Context, key int) {
+	_, _ = s.DB.ExecContext(ctx, `DELETE FROM key_failures WHERE plex_key = ?`, key)
+}
+
 // mapKey resolves a Plex rating key to a media id, using plex_key_map as a
 // cache and Tautulli metadata GUIDs as the bridge. Returns 0 when the key
 // maps to no known media (it is not cached, so a later Seerr sync that adds
-// the media can pick it up).
-func (s *Syncer) mapKey(ctx context.Context, tx *sql.Tx, key int) (int, error) {
+// the media can pick it up). Runs on the pool (autocommit) — never inside
+// the phase-B transaction.
+func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
+	if s.keyRecentlyFailed(ctx, key) {
+		return 0, nil
+	}
 	var mediaID int
 	var mediaType string
-	err := tx.QueryRowContext(ctx,
+	err := s.DB.QueryRowContext(ctx,
 		`SELECT media_id, media_type FROM plex_key_map WHERE plex_key = ?`, key).
 		Scan(&mediaID, &mediaType)
 	if err == nil {
@@ -552,8 +611,10 @@ func (s *Syncer) mapKey(ctx context.Context, tx *sql.Tx, key int) (int, error) {
 
 	guids, err := s.Client.MetadataGUIDs(ctx, key)
 	if err != nil {
+		s.recordKeyFailure(ctx, key)
 		return 0, err
 	}
+	s.clearKeyFailure(ctx, key)
 	tmdbID := tautulli.TMDBID(guids)
 	if tmdbID == 0 {
 		return 0, nil
@@ -562,7 +623,7 @@ func (s *Syncer) mapKey(ctx context.Context, tx *sql.Tx, key int) (int, error) {
 	// (grandparent keys) are TV; direct plays are movies. When both exist
 	// for the same TMDB id (rare), prefer TV.
 	var movieExists, tvExists bool
-	if err := tx.QueryRowContext(ctx,
+	if err := s.DB.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM media WHERE tmdb_id=? AND media_type='movie'),
 		        EXISTS(SELECT 1 FROM media WHERE tmdb_id=? AND media_type='tv')`,
 		tmdbID, tmdbID).Scan(&movieExists, &tvExists); err != nil {
@@ -577,7 +638,7 @@ func (s *Syncer) mapKey(ctx context.Context, tx *sql.Tx, key int) (int, error) {
 		return 0, nil // unknown media; don't cache
 	}
 
-	err = tx.QueryRowContext(ctx,
+	err = s.DB.QueryRowContext(ctx,
 		`SELECT id FROM media WHERE tmdb_id = ? AND media_type = ?`, tmdbID, mediaType).Scan(&mediaID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -586,7 +647,7 @@ func (s *Syncer) mapKey(ctx context.Context, tx *sql.Tx, key int) (int, error) {
 		return 0, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx,
+	if _, err := s.DB.ExecContext(ctx,
 		`INSERT INTO plex_key_map (plex_key, media_id, media_type, synced_at)
 		 VALUES (?, ?, ?, ?)
 		 ON CONFLICT(plex_key) DO UPDATE SET media_id = excluded.media_id,

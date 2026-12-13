@@ -972,3 +972,22 @@ placeholders), then close this doc and switch to per-issue work.
   lives on the VM disk with real POSIX semantics; D3 (local, never NFS)
   still holds. Backup snapshots deferred until an official deployment
   exists (owner: local dev DBs "are made to be trashed").
+- **2026-12-13 — Playtest fix batch #2 (v0.3.3).** (1) **Guesses hung
+  during sync**: the store is single-connection and watch sync held it
+  inside one long write transaction (~minutes), starving every gameplay
+  write (playtest: frozen choice buttons, `context canceled` in logs).
+  watchsync restructured per the owner's direction — "a single atomic
+  change at the end of a sync, and the sync act shouldn't block the game":
+  phase A resolves keys/seasons via autocommit (network-bound, no lock),
+  phase B applies everything in ONE short pure-SQL transaction (atomicity
+  preserved, lock held for milliseconds). Migration 0015: `key_failures`
+  negative cache (24h TTL) — the ~475 permanently-400ing orphaned keys
+  cost one lookup/day instead of one per sync (~95s saved per pass).
+  (2) **Admin opt-out 500'd** ("action failed"): bonus rows' self-FK
+  (`bonus_of`) orphaned when their main round was deleted by opt-out/hide
+  (the bonus itself never mentioned the user). Both privacy paths now
+  delete children first; reproduction tests added. (3) **Audit log
+  legibility**: actor/target NAMES instead of ids and Go struct dumps
+  (`sql.NullString` was printing as `{7 true}`), action-aware id
+  resolution (user vs media namespaces), second-precision timestamps,
+  Details column (rename shows old → new).

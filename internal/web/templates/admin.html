@@ -114,13 +114,14 @@
     <div class="card">
       <h2>Audit log (latest 50)</h2>
       <table>
-        <tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th></tr>
+        <tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr>
         {{range .Audit}}
         <tr>
           <td class="muted">{{.CreatedAt}}</td>
-          <td>{{if .ActorID.Valid}}{{.ActorID.Int64}}{{else}}system{{end}}</td>
+          <td>{{if .ActorName}}{{.ActorName}}{{else if .ActorID.Valid}}#{{.ActorID.Int64}}{{else}}system{{end}}</td>
           <td>{{.Action}}</td>
-          <td class="muted">{{.Target}}</td>
+          <td>{{if .TargetName}}{{.TargetName}}{{else if .Target.Valid}}{{.Target.String}}{{else}}—{{end}}</td>
+          <td class="muted">{{if .Detail.Valid}}{{.Detail.String}}{{end}}</td>
         </tr>
         {{end}}
       </table>

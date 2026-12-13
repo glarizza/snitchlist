@@ -43,6 +43,7 @@ type fakeTautulli struct {
 	history      []map[string]any
 	metaByKeys   map[int][]string
 	seasonTitles map[int]string // season rating key -> metadata title (e.g. "Season 1")
+	errorKeys    map[int]bool   // metadata lookups for these keys fail (orphaned keys)
 	metaHits     atomic.Int32
 }
 
@@ -77,6 +78,13 @@ func (f *fakeTautulli) handler() http.Handler {
 		case "get_metadata":
 			f.metaHits.Add(1)
 			key := atoiDefault(r.URL.Query().Get("rating_key"), 0)
+			if f.errorKeys[key] {
+				w.WriteHeader(400)
+				json.NewEncoder(w).Encode(map[string]any{
+					"response": map[string]any{"result": "error", "message": "no metadata"},
+				})
+				return
+			}
 			guids := f.metaByKeys[key]
 			title, mediaType := "", "movie"
 			if t, ok := f.seasonTitles[key]; ok {
