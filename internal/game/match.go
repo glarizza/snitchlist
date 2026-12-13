@@ -6,8 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
+
+	"github.com/glarizza/snitchlist/internal/content"
 )
 
 // ErrMatchComplete is returned by NewQuestion when the player's latest match
@@ -161,11 +162,27 @@ func (g *Game) endMatchForRound(ctx context.Context, roundID int) error {
 // ------------------------------------------------------------------- recap ---
 
 // RecapTypeRow is per-question-type accuracy for one match and all-time.
+// Slug is the display class hook (chip color); Label is the owner-approved
+// display name from the content registry.
 type RecapTypeRow struct {
-	Type, Label            string
+	Type, Slug, Label       string
 	MatchCorrect, MatchTotal int
 	AllCorrect, AllTotal     int
 	MatchPct, AllPct         int
+}
+
+// CareerTypeRow is all-time accuracy for one question type.
+type CareerTypeRow struct {
+	Slug, Label          string
+	AllCorrect, AllTotal int
+	AllPct               int
+}
+
+// Career aggregates a player's finished matches and all finalized main
+// rounds (every match plus legacy untagged rounds).
+type Career struct {
+	Matches, Points, BestStreak int
+	Types                       []CareerTypeRow
 }
 
 // RecapPeer is the "who are you most like?" result.
@@ -177,10 +194,12 @@ type RecapPeer struct {
 // Recap is everything the end-of-match screen shows.
 type Recap struct {
 	MatchID, Target         int
+	MatchNumber             int // this match's ordinal for the player
 	Points, Correct, Total  int
 	FirstTry, BestStreak    int
 	Hints                   int
 	Types                   []RecapTypeRow
+	Career                  Career
 	Worst                   string // all-time toughest type label, "" if none
 	Peer                    *RecapPeer
 	Fact                    string
@@ -188,11 +207,8 @@ type Recap struct {
 
 var recapTypeOrder = []string{QWhoWatched, QWhoDidntWatch, QWhichWatched}
 
-var recapTypeLabels = map[string]string{
-	QWhoWatched:    "Who-Watched",
-	QWhoDidntWatch: "Who-Didn't-Watch",
-	QWhichWatched:  "Which-Watched",
-}
+// typeName delegates to the content registry (Seent / Missed / Which?).
+var typeName = content.TypeName
 
 // MatchRecap builds the recap for the player's most recent ENDED match.
 func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
@@ -208,6 +224,13 @@ func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
 		return Recap{}, err
 	}
 	r := Recap{MatchID: matchID, Target: g.matchLen()}
+
+	// Match ordinal: how many of the player's matches exist up to this one.
+	if err := g.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM matches WHERE player_id = ? AND id <= ?`,
+		playerID, matchID).Scan(&r.MatchNumber); err != nil {
+		return Recap{}, err
+	}
 
 	// Scorecard.
 	err = g.DB.QueryRowContext(ctx, `
@@ -257,7 +280,7 @@ func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
 	// Per-type accuracy: this match and all-time (all finalized main rounds,
 	// including legacy rows with no match).
 	for _, qt := range recapTypeOrder {
-		row := RecapTypeRow{Type: qt, Label: recapTypeLabels[qt]}
+		row := RecapTypeRow{Type: qt, Slug: qt, Label: typeName(qt)}
 		if err := g.DB.QueryRowContext(ctx, `
 			SELECT COUNT(*),
 			       COALESCE(SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END), 0)
@@ -306,10 +329,91 @@ func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
 		r.Peer.Line = line
 	}
 
+	// Career strip: every finalized main round the player has ever finished,
+	// so recaps stack on history instead of floating as islands.
+	career, err := g.career(ctx, playerID)
+	if err != nil {
+		return Recap{}, err
+	}
+	r.Career = career
+
 	// "Did you know?": deterministic per match so a reload shows the same
-	// fact.
-	r.Fact = g.didYouKnow(ctx, matchID)
+	// item. Early matches lean on onboarding tips (content registry).
+	r.Fact = g.didYouKnow(ctx, matchID, r.Career.Matches)
 	return r, nil
+}
+
+// career aggregates all-time points, best first-try streak, and per-type
+// accuracy across every finalized main round (matches + legacy rounds).
+func (g *Game) career(ctx context.Context, playerID int) (Career, error) {
+	c := Career{}
+	if err := g.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM matches WHERE player_id = ?`, playerID).Scan(&c.Matches); err != nil {
+		return Career{}, err
+	}
+	// Career points sum the player's finalized MAIN rounds (matches have no
+	// points of their own).
+	if err := g.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(points), 0) FROM rounds
+		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+		playerID).Scan(&c.Points); err != nil {
+		return Career{}, err
+	}
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT question_type, correct, attempts
+		FROM rounds
+		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
+		ORDER BY created_at, id`, playerID)
+	if err != nil {
+		return Career{}, err
+	}
+	type acc struct{ correct, total int }
+	byType := map[string]*acc{}
+	streak, best := 0, 0
+	for rows.Next() {
+		var qt string
+		var correct, attempts int
+		if err := rows.Scan(&qt, &correct, &attempts); err != nil {
+			rows.Close()
+			return Career{}, err
+		}
+		a := byType[qt]
+		if a == nil {
+			a = &acc{}
+			byType[qt] = a
+		}
+		a.total++
+		if correct == 1 {
+			a.correct++
+		}
+		if correct == 1 && attempts == 1 {
+			streak++
+			if streak > best {
+				best = streak
+			}
+		} else {
+			streak = 0
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Career{}, err
+	}
+	c.BestStreak = best
+	for _, qt := range recapTypeOrder {
+		a := byType[qt]
+		if a == nil || a.total == 0 {
+			continue
+		}
+		c.Types = append(c.Types, CareerTypeRow{
+			Slug:       qt,
+			Label:      typeName(qt),
+			AllCorrect: a.correct,
+			AllTotal:   a.total,
+			AllPct:     int(math.Round(100 * float64(a.correct) / float64(a.total))),
+		})
+	}
+	return c, nil
 }
 
 // closestPeer finds the other active player whose all-time accuracy profile
@@ -410,7 +514,7 @@ func (g *Game) closestPeer(ctx context.Context, playerID int) (*RecapPeer, strin
 				name: names[i],
 				dist: dist,
 				line: fmt.Sprintf("You're most like %s — you both hover around %d%% on %s.",
-					names[i], closestPct, recapTypeLabels[closestType]),
+					names[i], closestPct, typeName(closestType)),
 			}
 		}
 	}
@@ -422,125 +526,19 @@ func (g *Game) closestPeer(ctx context.Context, playerID int) (*RecapPeer, strin
 
 // ------------------------------------------------------------------- facts ---
 
-// didYouKnow picks one fact deterministically from the match id (so a recap
-// reload shows the same fact). Facts are celebratory or collective; anything
-// naming a player goes through the active-user filter (same rules as the
-// leaderboard). Candidates the data cannot support are skipped.
-func (g *Game) didYouKnow(ctx context.Context, matchID int) string {
-	candidates := []func(context.Context) (string, bool){
-		g.factTopWatcher,
-		g.factMostWatchedTitle,
-		g.factNightOwlShare,
-		g.factAverageViewers,
-		g.factMostRequestedTitle,
-		g.factEarliestWatch,
-	}
-	var facts []string
-	for _, f := range candidates {
-		if s, ok := f(ctx); ok {
-			facts = append(facts, s)
+// didYouKnow picks one item from the content registry deterministically by
+// match id (so a recap reload shows the same item). Tips gate on the
+// player's match count; facts the data cannot support fall back to a
+// friendly line.
+func (g *Game) didYouKnow(ctx context.Context, matchID, matches int) string {
+	fact, tip, kind := content.Pick(matchID, matches)
+	switch kind {
+	case content.ItemTip:
+		return tip.Text
+	case content.ItemFact:
+		if s, ok := fact.Compute(ctx, g.DB); ok {
+			return s
 		}
 	}
-	if len(facts) == 0 {
-		return "The data warehouse is empty — go watch something!"
-	}
-	return facts[matchID%len(facts)]
-}
-
-// factTopWatcher: the player who has watched the most distinct titles.
-// Opted-out / deleted users never appear (privacy amendment §2).
-func (g *Game) factTopWatcher(ctx context.Context) (string, bool) {
-	var name string
-	var n int
-	err := g.DB.QueryRowContext(ctx, `
-		SELECT COALESCE(NULLIF(u.display_name_override,''), u.display_name),
-		       COUNT(DISTINCT uw.media_id)
-		FROM user_watched uw
-		JOIN users u ON u.id = uw.user_id
-		WHERE u.deleted = 0 AND u.opted_out = 0
-		GROUP BY u.id
-		ORDER BY COUNT(DISTINCT uw.media_id) DESC, u.id
-		LIMIT 1`).Scan(&name, &n)
-	if err != nil || n == 0 {
-		return "", false
-	}
-	return fmt.Sprintf("%s has watched %d titles — #1 in the house.", name, n), true
-}
-
-func (g *Game) factMostWatchedTitle(ctx context.Context) (string, bool) {
-	var title string
-	var n int
-	err := g.DB.QueryRowContext(ctx, `
-		SELECT m.title, COUNT(DISTINCT uw.user_id)
-		FROM user_watched uw
-		JOIN media m ON m.id = uw.media_id AND m.meta_synced_at IS NOT NULL
-		GROUP BY m.id
-		ORDER BY COUNT(DISTINCT uw.user_id) DESC, m.title
-		LIMIT 1`).Scan(&title, &n)
-	if err != nil || n == 0 {
-		return "", false
-	}
-	return fmt.Sprintf("%q has %d viewers — the most anyone has.", title, n), true
-}
-
-func (g *Game) factNightOwlShare(ctx context.Context) (string, bool) {
-	var total, night int
-	err := g.DB.QueryRowContext(ctx, `
-		SELECT COUNT(*),
-		       COALESCE(SUM(CASE WHEN CAST(substr(first_watched_at, 12, 2) AS INTEGER) < 5
-			                     THEN 1 ELSE 0 END), 0)
-		FROM user_watched
-		WHERE first_watched_at IS NOT NULL AND length(first_watched_at) >= 13`).
-		Scan(&total, &night)
-	if err != nil || total == 0 || night == 0 {
-		return "", false
-	}
-	pct := int(math.Round(100 * float64(night) / float64(total)))
-	return fmt.Sprintf("%d%% of first watches happened between midnight and 5 a.m. — this house stays up late.", pct), true
-}
-
-func (g *Game) factAverageViewers(ctx context.Context) (string, bool) {
-	var avg sql.NullFloat64
-	err := g.DB.QueryRowContext(ctx, `
-		SELECT AVG(c) FROM (
-			SELECT COUNT(DISTINCT user_id) AS c
-			FROM user_watched
-			GROUP BY media_id
-		)`).Scan(&avg)
-	if err != nil || !avg.Valid || avg.Float64 <= 0 {
-		return "", false
-	}
-	return fmt.Sprintf("The average watched title has %.1f viewers.", avg.Float64), true
-}
-
-func (g *Game) factMostRequestedTitle(ctx context.Context) (string, bool) {
-	var title string
-	var n int
-	err := g.DB.QueryRowContext(ctx, `
-		SELECT m.title, COUNT(*)
-		FROM requests r
-		JOIN media m ON m.id = r.media_id
-		WHERE r.deleted = 0 AND r.status <> 3
-		GROUP BY r.media_id
-		ORDER BY COUNT(*) DESC, m.title
-		LIMIT 1`).Scan(&title, &n)
-	if err != nil || n == 0 {
-		return "", false
-	}
-	return fmt.Sprintf("%q was requested %d times — the most-requested title in the house.", title, n), true
-}
-
-func (g *Game) factEarliestWatch(ctx context.Context) (string, bool) {
-	var ts string
-	err := g.DB.QueryRowContext(ctx, `
-		SELECT MIN(first_watched_at) FROM user_watched
-		WHERE first_watched_at IS NOT NULL`).Scan(&ts)
-	if err != nil || ts == "" {
-		return "", false
-	}
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(ts))
-	if err != nil {
-		return "", false
-	}
-	return fmt.Sprintf("The earliest watch on record dates to %s.", t.Format("January 2, 2006")), true
+	return "The data warehouse is empty — go watch something!"
 }

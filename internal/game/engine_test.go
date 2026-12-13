@@ -1045,53 +1045,90 @@ func TestRecapPeerProfileAndPrivacy(t *testing.T) {
 	}
 }
 
-// Fact privacy: the "#1 watcher" fact never names an opted-out player even
-// when they have watched the most.
-func TestFactTopWatcherRespectsOptOut(t *testing.T) {
+// The career strip stacks recaps: match ordinal plus all-time points,
+// best streak, and per-type accuracy across every finished match.
+func TestRecapCareerStrip(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
-	for u := 1; u <= 3; u++ {
-		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
-			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Exec(`UPDATE users SET opted_out = 1 WHERE id = 2`); err != nil {
+	if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+		VALUES (1, 'Player1', '2026-12-11T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	for m := 1; m <= 5; m++ {
-		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
-			VALUES (?, ?, 'movie', 'Title' || ?, 2020, '2026-12-11T00:00:00Z')`, m, 400+m, m); err != nil {
+	if _, err := db.Exec(`INSERT INTO matches (id, player_id, started_at)
+		VALUES (1, 1, '2026-12-12T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO matches (id, player_id, started_at, ended_at)
+		VALUES (2, 1, '2026-12-13T00:00:00Z', '2026-12-13T01:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	// Match 1: five rounds — 350 pts, best first-try streak 2.
+	m1 := []struct {
+		qt                   string
+		correct, attempts, pts int
+	}{
+		{QWhoWatched, 1, 1, 100},
+		{QWhoDidntWatch, 1, 1, 100},
+		{QWhichWatched, 0, 2, 0},
+		{QWhoWatched, 1, 2, 50},
+		{QWhoWatched, 1, 1, 100},
+	}
+	for i, rd := range m1 {
+		if _, err := db.Exec(`INSERT INTO rounds
+			(player_id, question_type, options, answer_ids, correct, attempts, points,
+			 hint_used, created_at, answered_at, match_id)
+			VALUES (1, ?, '[]', '[]', ?, ?, ?, 0, ?, '2026-12-12T00:00:00Z', 1)`,
+			rd.qt, rd.correct, rd.attempts, rd.pts,
+			fmt.Sprintf("2026-12-12T00:00:0%dZ", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	fact := func(uid, mediaID int) {
-		if _, err := db.Exec(`INSERT INTO user_watched
-			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
-			VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
-			uid, mediaID); err != nil {
+	// Match 2: two rounds — 100 pts, one wrong.
+	m2 := []struct {
+		qt                   string
+		correct, attempts, pts int
+	}{
+		{QWhoWatched, 1, 1, 100},
+		{QWhoDidntWatch, 0, 1, 0},
+	}
+	for i, rd := range m2 {
+		if _, err := db.Exec(`INSERT INTO rounds
+			(player_id, question_type, options, answer_ids, correct, attempts, points,
+			 hint_used, created_at, answered_at, match_id)
+			VALUES (1, ?, '[]', '[]', ?, ?, ?, 0, ?, '2026-12-13T00:00:00Z', 2)`,
+			rd.qt, rd.correct, rd.attempts, rd.pts,
+			fmt.Sprintf("2026-12-13T00:00:0%dZ", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	fact(2, 1)
-	fact(2, 2)
-	fact(2, 3)
-	fact(2, 4)
-	fact(2, 5) // opted-out Player2: 5 titles
-	fact(1, 1)
-	fact(1, 2)
-	fact(1, 3) // Player1: 3 titles
-	fact(3, 1) // Player3: 1 title
 
 	g := newGame(t, db)
-	s, ok := g.factTopWatcher(ctx)
-	if !ok {
-		t.Fatal("no top-watcher fact")
+	r, err := g.MatchRecap(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(s, "Player1") {
-		t.Errorf("fact = %q, want Player1 (opted-out Player2 excluded)", s)
+	if r.MatchNumber != 2 {
+		t.Errorf("match number = %d, want 2", r.MatchNumber)
 	}
-	if strings.Contains(s, "Player2") {
-		t.Errorf("fact names an opted-out user: %q", s)
+	if r.Career.Matches != 2 || r.Career.Points != 450 || r.Career.BestStreak != 2 {
+		t.Errorf("career = %+v, want 2 matches / 450 pts / streak 2", r.Career)
+	}
+	var ww, wdw *CareerTypeRow
+	for i := range r.Career.Types {
+		switch r.Career.Types[i].Slug {
+		case QWhoWatched:
+			ww = &r.Career.Types[i]
+		case QWhoDidntWatch:
+			wdw = &r.Career.Types[i]
+		}
+	}
+	if ww == nil || ww.AllTotal != 4 || ww.AllCorrect != 4 || ww.AllPct != 100 {
+		t.Errorf("career who_watched = %+v, want 4/4 = 100%%", ww)
+	}
+	if ww == nil || ww.Label != "Seent" {
+		t.Errorf("career label = %+v, want Seent", ww)
+	}
+	if wdw == nil || wdw.AllTotal != 2 || wdw.AllPct != 50 {
+		t.Errorf("career who_didnt_watch = %+v, want 1/2 = 50%%", wdw)
 	}
 }

@@ -11,8 +11,16 @@
     .recap-again { display: block; width: 100%; padding: 1rem; font-size: 1.1rem; border-radius: 10px;
                    border: none; background: #e5a00d; color: #000; cursor: pointer; text-align: center;
                    text-decoration: none; margin-top: 0.8rem; }
+    .chip { display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px;
+            font-size: 0.85rem; font-weight: 600; }
+    .chip-who_watched { background: #1d3a24; color: #7ee2a0; }
+    .chip-who_didnt_watch { background: #3a1d1d; color: #ff9a9a; }
+    .chip-which_watched { background: #3a2f14; color: #ffd479; }
+    .recap-career { background: #2c2c2e; border-radius: 10px; padding: 0.7rem 0.9rem;
+                    margin: 0.7rem 0; font-size: 0.95rem; }
+    .recap-career .chips { margin-top: 0.4rem; display: flex; gap: 0.4rem; flex-wrap: wrap; }
   </style>
-  <h2>🏁 Match complete!</h2>
+  <h2>🏁 Match #{{.MatchNumber}} complete!</h2>
   <div class="recap-score">
     <div><b>{{.Points}}</b><span>points</span></div>
     <div><b>{{.Correct}}/{{.Total}}</b><span>correct</span></div>
@@ -21,12 +29,21 @@
     <div><b>{{.Hints}}</b><span>hints used</span></div>
     <div><b>{{.Target}}</b><span>questions</span></div>
   </div>
+  <div class="recap-career">
+    📈 <strong>Career</strong> — {{.Career.Matches}} {{if eq .Career.Matches 1}}match{{else}}matches{{end}}
+    · {{.Career.Points}} pts · best streak {{.Career.BestStreak}}
+    {{if .Career.Types}}
+    <div class="chips">
+      {{range .Career.Types}}<span class="chip chip-{{.Slug}}">{{.Label}} {{.AllPct}}%</span>{{end}}
+    </div>
+    {{end}}
+  </div>
   {{if .Types}}
   <h3>By question type</h3>
   <ul class="recap-types">
     {{range .Types}}
     <li>
-      {{.Label}}:
+      <span class="chip chip-{{.Slug}}">{{.Label}}</span>
       {{if gt .MatchTotal 0}}<strong>{{.MatchCorrect}}/{{.MatchTotal}}</strong> this match ({{.MatchPct}}%){{end}}
       {{if ge .AllTotal 10}} · all-time {{.AllPct}}%{{end}}
     </li>

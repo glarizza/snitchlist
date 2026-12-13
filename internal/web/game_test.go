@@ -583,7 +583,8 @@ func TestMatchRecapFlow(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("recap deal = %d", w.Code)
 	}
-	for _, want := range []string{"Match complete", "Play again", "Did you know", "first-try"} {
+	for _, want := range []string{"Match #1 complete", "Play again", "Did you know", "first-try",
+		"Seent", "Career", "chip-who_watched"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("recap missing %q", want)
 		}
@@ -594,7 +595,7 @@ func TestMatchRecapFlow(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("match/start = %d", w.Code)
 	}
-	if strings.Contains(w.Body.String(), "Match complete") {
+	if strings.Contains(w.Body.String(), "Match #") {
 		t.Error("match/start returned a recap instead of a question")
 	}
 	roundID, _, _, _ := currentRound(t, db, playerID)
