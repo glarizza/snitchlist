@@ -10,14 +10,10 @@
       {{if .Year}} · {{.Year}}{{end}}
     </p>
     <h2>{{.Title}}</h2>
-    {{if .HasAbout}}
-      <div class="about">{{template "about-body" .}}</div>
-    {{else}}
-      <p><button class="hint" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
-         hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
-         <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
-      <div id="about"></div>
-    {{end}}
+    <p><button class="hint about-btn" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
+       hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
+       <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
+    <div id="about"></div>
   {{end}}
   <h3 class="wrong">❌ Not quite.</h3>
   <p class="meta">{{.AttemptsLeft}} guess{{if gt .AttemptsLeft 1}}es{{end}} left — try again!

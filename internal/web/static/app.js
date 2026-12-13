@@ -11,6 +11,24 @@
     }
   });
 
+  // The "What is this?" box: remember whether it was expanded before an
+  // htmx swap replaced #game, and re-expand it after — so the expanded
+  // synopsis is never an accidental wrong-answer cue (playtest), and a
+  // player who opened it keeps it open across guesses.
+  var aboutWasOpen = false;
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    if (e.detail.target && e.detail.target.id === "game") {
+      var about = document.getElementById("about");
+      aboutWasOpen = !!(about && about.innerHTML.trim().length > 0);
+    }
+  });
+  document.addEventListener("htmx:afterSwap", function (e) {
+    if (e.detail.target && e.detail.target.id === "game" && aboutWasOpen) {
+      var btn = document.querySelector("#game .about-btn");
+      if (btn) btn.click(); // htmx re-fetches the synopsis into #about
+    }
+  });
+
   // Once a question lands in #game, the start menu's Play card is retired
   // (playtest feedback: it lingered above the choices).
   document.addEventListener("htmx:afterSwap", function (e) {

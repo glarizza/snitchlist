@@ -474,3 +474,28 @@ func TestBonusResultHasExplicitConfirmation(t *testing.T) {
 		}
 	}
 }
+
+func TestWrongGuessDoesNotAutoExpandAbout(t *testing.T) {
+	// The wrong-guess fragment must show the collapsed "What is this?"
+	// button even when a synopsis is stored — an auto-expanded synopsis
+	// became an accidental wrong-answer cue (playtest). app.js restores
+	// the expansion client-side only if the player had it open.
+	app, _, _, _ := gameWorld(t)
+	w := httptest.NewRecorder()
+	err := app.Tmpl.ExecuteTemplate(w, "wrongguess.html", hintView{
+		RoundID: 1, Title: "Avatar", MediaType: "tv", Year: 2005,
+		Overview: "In a war-torn world of elemental magic...",
+		HasAbout: true,
+		Options:  []game.Option{{ID: 1, Kind: game.KindUser, DisplayName: "Mo"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := w.Body.String()
+	if strings.Contains(body, "war-torn world") {
+		t.Error("wrong-guess fragment auto-expanded the synopsis")
+	}
+	if !strings.Contains(body, "What is this?") || !strings.Contains(body, "about-btn") {
+		t.Error("wrong-guess fragment missing the about button")
+	}
+}
