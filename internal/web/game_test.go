@@ -660,3 +660,61 @@ func TestLeaderboardTrophiesAndAchievementsPage(t *testing.T) {
 		t.Errorf("locked badges missing progress lines:\n%s", body)
 	}
 }
+
+// Title options carry type markers and seasons; the legend explains them;
+// hints sit in a labeled box instead of disappearing at the bottom.
+func TestTitleOptionsMarkersLegendHints(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	// Give Alice (id 1) a second watched title: a TV show with two seasons,
+	// so she qualifies for which_watched featuring.
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+		VALUES (90, 900, 'tv', 'Marked Show', 2020, '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for s := 1; s <= 2; s++ {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (1, 90, ?, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Deal until a which_watched fragment appears, draining others wrong.
+	var body string
+	for i := 0; i < 25; i++ {
+		w := do(app, http.MethodPost, "/round", token, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("round = %d", w.Code)
+		}
+		body = w.Body.String()
+		if strings.Contains(body, "has been watching things") {
+			break
+		}
+		roundID, _, optionIDs, answers := currentRound(t, db, playerID)
+		ansSet := map[int]bool{}
+		for _, a := range answers {
+			ansSet[a] = true
+		}
+		var wrong int
+		for _, o := range optionIDs {
+			if !ansSet[o] {
+				wrong = o
+				break
+			}
+		}
+		for g := 0; g < 2; g++ {
+			form := url.Values{"guess_id": {strconv.Itoa(wrong)}}
+			if w := do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token, form); w.Code != http.StatusOK {
+				t.Fatalf("wrong guess = %d", w.Code)
+			}
+		}
+	}
+	if !strings.Contains(body, "has been watching things") {
+		t.Fatal("never saw a which_watched round")
+	}
+	for _, want := range []string{"🎬", "📺", "S1, S2", "the seasons that person watched", "💡 HINTS"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("which_watched fragment missing %q:\n%s", want, body)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package game
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -611,7 +612,7 @@ func TestDuplicateMediaOptionsDeduped(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	opts := g.optionsByIDs(ctx, KindMedia, []int{1, 2})
+	opts := g.optionsByIDs(ctx, KindMedia, []int{1, 2}, 0)
 	if len(opts) != 1 {
 		t.Errorf("options = %d, want 1 (deduped): %+v", len(opts), opts)
 	}
@@ -619,7 +620,7 @@ func TestDuplicateMediaOptionsDeduped(t *testing.T) {
 	if _, err := db.Exec(`UPDATE media SET year = 2010 WHERE id = 2`); err != nil {
 		t.Fatal(err)
 	}
-	if opts := g.optionsByIDs(ctx, KindMedia, []int{1, 2}); len(opts) != 2 {
+	if opts := g.optionsByIDs(ctx, KindMedia, []int{1, 2}, 0); len(opts) != 2 {
 		t.Errorf("different-year options = %d, want 2", len(opts))
 	}
 }
@@ -1130,5 +1131,126 @@ func TestRecapCareerStrip(t *testing.T) {
 	}
 	if wdw == nil || wdw.AllTotal != 2 || wdw.AllPct != 50 {
 		t.Errorf("career who_didnt_watch = %+v, want 1/2 = 50%%", wdw)
+	}
+}
+
+// The bonus correct answer must not always be the lowest media_id (the
+// first title ever synced) — playtest saw the same movie forever.
+func TestBonusCorrectAnswerVaries(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for u := 1; u <= 5; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for m := 1; m <= 6; m++ {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', 'Title' || ?, 2020, '2026-12-11T00:00:00Z')`, m, 700+m, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Player 1 watches four titles: candidates for the bonus.
+	for _, m := range []int{1, 2, 3, 4} {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (1, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGame(t, db)
+	main, err := g.insertQuestion(ctx, 2, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{1}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int]bool{}
+	for i := 0; i < 30; i++ {
+		b := g.buildBonusOtherTitleFor(ctx, main.ID, 2, 1, 0)
+		if b == nil {
+			t.Fatal("no bonus")
+		}
+		var ansJSON string
+		if err := db.QueryRow(`SELECT answer_ids FROM rounds WHERE id = ?`, b.RoundID).Scan(&ansJSON); err != nil {
+			t.Fatal(err)
+		}
+		var ids []int
+		_ = json.Unmarshal([]byte(ansJSON), &ids)
+		if len(ids) != 1 {
+			t.Fatalf("bonus answers = %v", ids)
+		}
+		seen[ids[0]] = true
+	}
+	if len(seen) < 2 {
+		t.Errorf("bonus correct answer never varied: %v", seen)
+	}
+}
+
+// Two seasons of one show must not duplicate the title in candidates.
+func TestTitlesWatchedByDedupesSeasons(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+		VALUES (1, 'Player1', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+		VALUES (1, 800, 'tv', 'Show', 2020, '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for s := 1; s <= 2; s++ {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (1, 1, ?, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGame(t, db)
+	titles, err := g.titlesWatchedBy(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(titles) != 1 || titles[0] != 1 {
+		t.Errorf("titlesWatchedBy = %v, want [1] once", titles)
+	}
+}
+
+// Media options carry the type marker and, for TV titles the anchor watched,
+// the seasons — so season-grain facts are visible.
+func TestMediaOptionMarkersAndSeasons(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+		VALUES (1, 'Player1', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+		VALUES (1, 900, 'tv', 'Show', 2020, '2026-12-11T00:00:00Z'),
+		       (2, 901, 'movie', 'Film', 2021, '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for s := 1; s <= 2; s++ {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (1, 1, ?, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGame(t, db)
+	opts := g.optionsByIDs(ctx, KindMedia, []int{1, 2}, 1)
+	var tv, movie string
+	for _, o := range opts {
+		if o.ID == 1 {
+			tv = o.DisplayName
+		}
+		if o.ID == 2 {
+			movie = o.DisplayName
+		}
+	}
+	if !strings.HasPrefix(tv, "📺") || !strings.Contains(tv, "S1, S2") {
+		t.Errorf("tv option = %q, want 📺 prefix and S1, S2", tv)
+	}
+	if !strings.HasPrefix(movie, "🎬") {
+		t.Errorf("movie option = %q, want 🎬 prefix", movie)
 	}
 }

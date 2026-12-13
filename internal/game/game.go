@@ -171,6 +171,14 @@ func optionKind(qt string) string {
 	return KindUser
 }
 
+// anchorInt unwraps a nullable user id (0 = unknown).
+func anchorInt(id sql.NullInt64) int {
+	if id.Valid {
+		return int(id.Int64)
+	}
+	return 0
+}
+
 // ---------------------------------------------------------------- pool ----
 
 // activeUsers returns ids of users who can appear as options or answers:
@@ -223,7 +231,7 @@ func (g *Game) watchersOf(ctx context.Context, mediaID int) ([]int, error) {
 // titlesWatchedBy returns media ids an active user has facts for.
 func (g *Game) titlesWatchedBy(ctx context.Context, userID int) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx, `
-		SELECT uw.media_id FROM user_watched uw
+		SELECT DISTINCT uw.media_id FROM user_watched uw
 		JOIN users u ON u.id = uw.user_id
 		JOIN media m ON m.id = uw.media_id AND m.meta_synced_at IS NOT NULL
 		WHERE uw.user_id = ? AND uw.watched = 1
@@ -642,7 +650,7 @@ func (g *Game) insertQuestion(ctx context.Context, playerID int, qt string,
 		Type:        qt,
 		MediaID:     mediaID,
 		UserID:      userID,
-		Options:     g.optionsByIDs(ctx, optionKind(qt), optionIDs),
+		Options:     g.optionsByIDs(ctx, optionKind(qt), optionIDs, userID),
 		AnswerIDs:   answerIDs,
 		MaxAttempts: maxAttempts,
 		IsBonus:     isBonus,
@@ -678,7 +686,7 @@ func (g *Game) loadQuestion(ctx context.Context, roundID, playerID int) (Questio
 		ID:          roundID,
 		Type:        qt,
 		IsBonus:     strings.HasPrefix(qt, "bonus_"),
-		Options:     g.optionsByIDs(ctx, optionKind(qt), optionIDs),
+		Options:     g.optionsByIDs(ctx, optionKind(qt), optionIDs, anchorInt(userID)),
 		AnswerIDs:   answerIDs,
 		MaxAttempts: g.maxGuesses(),
 	}
@@ -702,7 +710,12 @@ func (g *Game) loadQuestion(ctx context.Context, roundID, playerID int) (Questio
 // are always placed before decoys at build time, so the removed duplicate
 // is always the decoy. User options are never deduped — distinct people
 // with the same name are distinct answers.
-func (g *Game) optionsByIDs(ctx context.Context, kind string, ids []int) []Option {
+// optionsByIDs builds display options. anchorUser (0 when unknown) adds the
+// seasons THAT person watched to TV titles — "📺 Show (2020) · S1, S2" — so
+// season-grain facts are visible instead of mystifying (playtest: a player
+// picked a show they were sure someone watched, but not THAT season's
+// watcher). Movies get 🎬, TV seasons 📺; a legend explains the marks.
+func (g *Game) optionsByIDs(ctx context.Context, kind string, ids []int, anchorUser int) []Option {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -732,6 +745,38 @@ func (g *Game) optionsByIDs(ctx context.Context, kind string, ids []int) []Optio
 			continue
 		}
 		o.Kind = KindMedia
+		if o.MediaType == "tv" {
+			o.DisplayName = "📺 " + o.DisplayName
+			if anchorUser > 0 {
+				var seasons []int
+				srows, err := g.DB.QueryContext(ctx, `
+					SELECT season FROM user_watched
+					WHERE user_id = ? AND media_id = ? AND watched = 1 AND season > 0
+					ORDER BY season`, anchorUser, o.ID)
+				if err == nil {
+					for srows.Next() {
+						var s int
+						if err := srows.Scan(&s); err == nil {
+							seasons = append(seasons, s)
+						}
+					}
+					srows.Close()
+				}
+				if len(seasons) > 0 {
+					parts := make([]string, 0, 4)
+					for i, s := range seasons {
+						if i == 3 {
+							parts = append(parts, fmt.Sprintf("+%d", len(seasons)-3))
+							break
+						}
+						parts = append(parts, fmt.Sprintf("S%d", s))
+					}
+					o.DisplayName += " · " + strings.Join(parts, ", ")
+				}
+			}
+		} else {
+			o.DisplayName = "🎬 " + o.DisplayName
+		}
 		label := o.DisplayName + "|" + strconv.Itoa(o.Year)
 		if seenMedia[label] {
 			continue
@@ -887,7 +932,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 	}
 	return GuessResult{
 		Final:        false,
-		Remaining:    g.optionsByIDs(ctx, optionKind(qt), keep),
+		Remaining:    g.optionsByIDs(ctx, optionKind(qt), keep, anchorInt(userID)),
 		AttemptsLeft: maxAttempts - attemptsNew,
 	}, nil
 }
@@ -901,7 +946,7 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 		Streak:      streak,
 		TotalPoints: g.totalPoints(ctx, playerID),
 	}
-	for _, o := range g.optionsByIDs(ctx, optionKind(qt), answerIDs) {
+	for _, o := range g.optionsByIDs(ctx, optionKind(qt), answerIDs, 0) {
 		r.AnswerNames = append(r.AnswerNames, o.DisplayName)
 	}
 	if mediaID.Valid {
@@ -1037,6 +1082,12 @@ func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerI
 	if len(candidates) == 0 {
 		return nil
 	}
+	// Shuffle: the correct answer must not be the lowest media_id (the
+	// first title ever synced) — playtest saw "what else has X watched?"
+	// repeat the same movie forever.
+	g.rand().Shuffle(len(candidates), func(i, j int) {
+		candidates[i], candidates[j] = candidates[j], candidates[i]
+	})
 	decoys, err := g.unwatchedTitlesBy(ctx, anchorUser, bonusOptions)
 	if err != nil {
 		return nil
@@ -1178,7 +1229,7 @@ func (g *Game) UseHint(ctx context.Context, roundID, playerID int) ([]Option, er
 			keep = append(keep, id)
 		}
 	}
-	return g.optionsByIDs(ctx, optionKind(q.Type), keep), nil
+	return g.optionsByIDs(ctx, optionKind(q.Type), keep, q.UserID), nil
 }
 
 // UseFingerprint applies the watch-native hint: "this person also watched…".
@@ -1237,7 +1288,7 @@ func (g *Game) UseFingerprint(ctx context.Context, roundID, playerID int) (Finge
 				remaining = append(remaining, o.ID)
 			}
 		}
-		opts := g.optionsByIDs(ctx, optionKind(q.Type), remaining)
+		opts := g.optionsByIDs(ctx, optionKind(q.Type), remaining, q.UserID)
 		return fp, opts, nil
 	}
 	return Fingerprint{}, nil, ErrNoFingerprint
@@ -1326,12 +1377,14 @@ func (g *Game) HintState(ctx context.Context, roundID, playerID int) (fifty, fin
 // RoundOptions loads the display options for a round (no answer marking).
 func (g *Game) RoundOptions(ctx context.Context, roundID int) []Option {
 	var qt, optsJSON string
+	var userID sql.NullInt64
 	err := g.DB.QueryRowContext(ctx,
-		`SELECT question_type, options FROM rounds WHERE id = ?`, roundID).Scan(&qt, &optsJSON)
+		`SELECT question_type, options, user_id FROM rounds WHERE id = ?`, roundID).
+		Scan(&qt, &optsJSON, &userID)
 	if err != nil {
 		return nil
 	}
 	var ids []int
 	_ = json.Unmarshal([]byte(optsJSON), &ids)
-	return g.optionsByIDs(ctx, optionKind(qt), ids)
+	return g.optionsByIDs(ctx, optionKind(qt), ids, anchorInt(userID))
 }

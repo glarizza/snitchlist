@@ -1,12 +1,25 @@
 {{define "hint-buttons"}}
 {{if or .ShowFifty .ShowFingerprint}}
-<p class="hints">
+<style>
+  .hintbox { border: 1px dashed #555; border-radius: 10px; padding: 0.5rem 0.7rem;
+             margin-top: 0.9rem; background: #191919; }
+  .hintbox-label { color: #e5a00d; font-size: 0.8rem; font-weight: 700;
+                   letter-spacing: 0.03em; margin: 0 0 0.4rem; }
+</style>
+<div class="hintbox">
+  <p class="hintbox-label">💡 HINTS — each one trims your points</p>
   {{if .ShowFifty}}<button class="hint" hx-post="/round/{{.RoundID}}/hint"
     hx-target="#options" hx-swap="innerHTML">✂️ 50/50 (big point cut)</button>{{end}}
   {{if .ShowFingerprint}}<button class="hint" hx-post="/round/{{.RoundID}}/hint/same"
     hx-target="#options" hx-swap="innerHTML">🎬 They also watched… (small cut)</button>{{end}}
-</p>
+</div>
 {{end}}
+{{end}}
+
+{{define "media-legend"}}
+<p style="color:#999;font-size:0.8rem;margin:0.3rem 0;">
+  🎬 movie · 📺 TV season · S2 = the seasons that person watched
+</p>
 {{end}}
 {{range .Options}}
   <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"

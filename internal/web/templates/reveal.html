@@ -28,6 +28,7 @@
   {{if .Bonus}}
     <div id="bonus-card" class="card" style="margin-top:1rem">
       <h3>🎁 {{.Bonus.Prompt}}</h3>
+      {{template "media-legend" .}}
       <div class="options">
         {{range .Bonus.Options}}
           <button class="opt" hx-post="/round/{{$.Bonus.RoundID}}/guess"
