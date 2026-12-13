@@ -21,6 +21,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
       -X github.com/glarizza/snitchlist/internal/version.BuildDate=${BUILDDATE} \
       -X github.com/glarizza/snitchlist/internal/version.Build=${BUILD}" \
     -o /out/snitchlist ./cmd/snitchlist
+# Stage the data dir for the runtime stage (distroless has no shell to RUN).
+RUN mkdir -p /staged-data && chown 65532:65532 /staged-data
 
 # ---- test stage (docker compose run test) ----
 FROM golang:1.26 AS test
@@ -33,7 +35,11 @@ CMD ["go", "test", "-race", "./..."]
 # ---- runtime ----
 FROM gcr.io/distroless/static:nonroot
 COPY --from=builder /out/snitchlist /app
-USER nonroot:nonroot
+# Pre-create the data dir owned by nonroot (uid 65532): a fresh named
+# volume inherits these permissions on first mount, so the container can
+# actually create its SQLite file there. --chown is applied by buildkit at
+# copy time (the builder-stage chown does not survive COPY).
+COPY --from=builder --chown=65532:65532 /staged-data /data
 VOLUME /data
 EXPOSE 8080
 ENV LISTEN_ADDR=:8080 DATA_DIR=/data
