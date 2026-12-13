@@ -67,8 +67,13 @@ func (s *Service) OptOut(ctx context.Context, actorID, targetID int, detail stri
 		`UPDATE users SET opted_out = 1, opted_out_at = ? WHERE id = ?`, s.now(), targetID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM rounds WHERE answer_user_id = ?`, targetID); err != nil {
+	// Answer-set rounds (watch engine): delete every round whose answer set
+	// or options contain the user (plan 2 privacy contract).
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM rounds WHERE
+		  EXISTS (SELECT 1 FROM json_each(answer_ids) WHERE value = ?)
+		  OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?)`,
+		targetID, targetID); err != nil {
 		return err
 	}
 	// Watch facts go with the opt-out (privacy amendment §2): they are the
@@ -117,8 +122,10 @@ func (s *Service) HideMedia(ctx context.Context, actorID, mediaID int, scope, de
 		ON CONFLICT(media_id, hidden_by) DO NOTHING`, mediaID, actorID, scope, s.now()); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM rounds WHERE media_id = ?`, mediaID); err != nil {
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM rounds WHERE media_id = ?
+		   OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?)`,
+		mediaID, mediaID); err != nil {
 		return err
 	}
 	// The actor's own watch facts for this title are theirs to hide
@@ -220,20 +227,23 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 	}
 
 	type roundExport struct {
+		Question  string `json:"question_type"`
 		Title     string `json:"title"`
 		MediaType string `json:"media_type"`
-		Mode      string `json:"mode"`
-		DailyDate string `json:"daily_date,omitempty"`
 		Guessed   string `json:"guessed,omitempty"`
 		Correct   *bool  `json:"correct"`
 		Points    *int   `json:"points"`
 		CreatedAt string `json:"created_at"`
 	}
 	qrows, err := s.DB.QueryContext(ctx, `
-		SELECT m.title, m.media_type, r.mode, COALESCE(r.daily_date,''),
-		       COALESCE(NULLIF(u.display_name_override,''), u.display_name,''), r.correct, r.points, r.created_at
-		FROM rounds r JOIN media m ON m.id = r.media_id
-		LEFT JOIN users u ON u.id = r.guessed_user_id
+		SELECT r.question_type, COALESCE(m.title,''), COALESCE(m.media_type,''),
+		       CASE WHEN r.question_type IN ('which_watched','bonus_other_title')
+		            THEN COALESCE((SELECT title FROM media WHERE id = r.guessed_id), '')
+		            ELSE COALESCE((SELECT COALESCE(NULLIF(display_name_override,''), display_name)
+		                           FROM users WHERE id = r.guessed_id), '')
+		       END,
+		       r.correct, r.points, r.created_at
+		FROM rounds r LEFT JOIN media m ON m.id = r.media_id
 		WHERE r.player_id = ?
 		ORDER BY r.created_at DESC`, userID)
 	if err != nil {
@@ -243,7 +253,7 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 	for qrows.Next() {
 		var e roundExport
 		var correct, points sql.NullInt64
-		if err := qrows.Scan(&e.Title, &e.MediaType, &e.Mode, &e.DailyDate,
+		if err := qrows.Scan(&e.Question, &e.Title, &e.MediaType,
 			&e.Guessed, &correct, &points, &e.CreatedAt); err != nil {
 			qrows.Close()
 			return nil, err

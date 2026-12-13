@@ -3,6 +3,7 @@ package privacy
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -29,12 +30,14 @@ func newUser(t *testing.T, db *sql.DB, id int, name string) {
 	}
 }
 
+// seedRound inserts a who_watched round in the watch-engine schema: options
+// [1,2], the answer set [answer], guessed id = guess.
 func seedRound(t *testing.T, db *sql.DB, id, player, media, answer, guess int) {
 	t.Helper()
 	if _, err := db.Exec(`INSERT INTO rounds
-		(id, player_id, media_id, answer_user_id, options, mode, guessed_user_id, correct, points, created_at, answered_at)
-		VALUES (?, ?, ?, ?, '[1,2]', 'classic', ?, 1, 100, '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`,
-		id, player, media, answer, guess); err != nil {
+		(id, player_id, media_id, question_type, options, answer_ids, guessed_id, correct, points, created_at, answered_at)
+		VALUES (?, ?, ?, 'who_watched', '[1,2]', ?, ?, 1, 100, '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`,
+		id, player, media, fmt.Sprintf("[%d]", answer), guess); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -56,7 +59,15 @@ func TestOptOutSetsFlagDeletesRoundsAndAudits(t *testing.T) {
 	newUser(t, db, 2, "Bob")
 	m := seedMedia(t, db, 1, "Movie")
 	seedRound(t, db, 10, 2, m, 1, 1) // Alice was the answer
-	seedRound(t, db, 11, 2, m, 2, 2) // Bob's own round — must survive
+	// Bob's own round WITHOUT Alice anywhere (options or answer) — must
+	// survive. Under the answer-set contract, any round mentioning the
+	// opted-out user (even as a decoy option) is deleted.
+	if _, err := db.Exec(`INSERT INTO rounds
+		(id, player_id, media_id, question_type, options, answer_ids, guessed_id, correct, points, created_at, answered_at)
+		VALUES (11, 2, ?, 'who_watched', '[2,3]', '[2]', 2, 1, 100,
+		        '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`, m); err != nil {
+		t.Fatal(err)
+	}
 
 	s := &Service{DB: db}
 	if err := s.OptOut(context.Background(), 2, 1, "self"); err != nil {
@@ -69,7 +80,8 @@ func TestOptOutSetsFlagDeletesRoundsAndAudits(t *testing.T) {
 		t.Errorf("user 1 = opted %v at %v", opted, at)
 	}
 	var n int
-	db.QueryRow(`SELECT count(*) FROM rounds WHERE answer_user_id=1`).Scan(&n)
+	db.QueryRow(`SELECT count(*) FROM rounds WHERE EXISTS
+		(SELECT 1 FROM json_each(answer_ids) WHERE value = 1)`).Scan(&n)
 	if n != 0 {
 		t.Error("answer-rounds not deleted")
 	}

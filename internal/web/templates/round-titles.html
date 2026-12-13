@@ -1,0 +1,11 @@
+<div id="game" class="card">
+  <p>🕵️ <strong>{{.FeaturedName}}</strong> has been watching things…</p>
+  <p class="meta"><strong>{{.Prompt}}</strong></p>
+  <div id="options" class="options">
+    {{range .Options}}
+      <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"
+              hx-vals='{"guess_id": {{.ID}}}'>{{.DisplayName}}{{if .Year}} ({{.Year}}){{end}}</button>
+    {{end}}
+    {{template "hint-buttons" .}}
+  </div>
+</div>

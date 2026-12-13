@@ -56,33 +56,82 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
 		return
 	}
-	round, err := a.Game.NewRound(r.Context(), sess.UserID)
+	q, err := a.Game.NewQuestion(r.Context(), sess.UserID)
 	if err != nil {
 		if errors.Is(err, game.ErrNoRounds) || errors.Is(err, game.ErrTooFewOptions) {
 			a.Log.Debug("no rounds available", "user", sess.UserID, "error", err)
 			a.renderFragment(w, "nomore.html", nil)
 			return
 		}
-		a.Log.Error("new round", "error", err, "user", sess.UserID)
+		a.Log.Error("new question", "error", err, "user", sess.UserID)
 		http.Error(w, "could not start a round", http.StatusInternalServerError)
 		return
 	}
-	a.Log.Debug("round created",
-		"user", sess.UserID, "round", round.ID, "media", round.MediaID,
-		"title", round.Title, "options", len(round.Options))
-	a.renderFragment(w, "round.html", roundView{
-		Round: round, RoundID: round.ID, ShowFifty: true, ShowFingerprint: true,
-	})
+	a.Log.Debug("question created",
+		"user", sess.UserID, "round", q.ID, "type", q.Type, "options", len(q.Options))
+	fifty, fp := a.hintState(r, q.ID, sess.UserID)
+	view := a.buildRoundView(r, q)
+	view.ShowFifty = !fifty && len(q.Options) > 2
+	// who_didnt_watch has no "this person" to anchor the fingerprint hint.
+	view.ShowFingerprint = !fp && q.Type != game.QWhoDidntWatch
+	if view.Kind == "titles" {
+		a.renderFragment(w, "round-titles.html", view)
+		return
+	}
+	a.renderFragment(w, "round-players.html", view)
 }
 
-// roundView is the client-safe projection of a round. It deliberately has
-// no answer field (D13): the correct option is indistinguishable from the
+// roundView is the client-safe projection of a question. It deliberately has
+// NO answer field (D13): the correct option is indistinguishable from the
 // decoys until the guess is submitted.
 type roundView struct {
-	game.Round
 	RoundID         int
+	Type            string
+	Kind            string // "players" | "titles"
+	Prompt          string
+	HasMedia        bool
+	Title           string
+	Year            int
+	MediaType       string
+	PosterPath      string
+	FeaturedName    string
+	FeaturedAvatar  string
+	Options         []game.Option
 	ShowFifty       bool
 	ShowFingerprint bool
+}
+
+func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
+	v := roundView{RoundID: q.ID, Type: q.Type, Options: q.Options}
+	switch q.Type {
+	case game.QWhoWatched:
+		v.Kind, v.Prompt = "players", "Who watched this?"
+	case game.QWhoDidntWatch:
+		v.Kind, v.Prompt = "players", "Who DIDN'T watch this?"
+	case game.QWhichWatched:
+		v.Kind = "titles"
+		var name string
+		_ = a.DB.QueryRowContext(r.Context(), `
+			SELECT COALESCE(NULLIF(display_name_override,''), display_name)
+			FROM users WHERE id = ?`, q.UserID).Scan(&name)
+		v.FeaturedName = name
+		v.Prompt = "Which of these did " + name + " watch?"
+	}
+	if q.MediaID != 0 {
+		var title, poster, mediaType string
+		var year int
+		err := a.DB.QueryRowContext(r.Context(), `
+			SELECT COALESCE(title,''), COALESCE(year,0), COALESCE(poster_path,''), media_type
+			FROM media WHERE id = ?`, q.MediaID).Scan(&title, &year, &poster, &mediaType)
+		if err == nil {
+			v.HasMedia, v.Title, v.Year, v.PosterPath, v.MediaType = true, title, year, poster, mediaType
+		}
+	}
+	if v.Kind == "titles" {
+		_ = a.DB.QueryRowContext(r.Context(), `
+			SELECT COALESCE(avatar_url,'') FROM users WHERE id = ?`, q.UserID).Scan(&v.FeaturedAvatar)
+	}
+	return v
 }
 
 // hintView drives the hint/retry fragments.
@@ -155,13 +204,13 @@ func (a *App) handleSameHint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := hintView{RoundID: roundID}
-	fp, options, err := a.Game.UseFingerprintHint(r.Context(), roundID, sess.UserID)
+	fp, options, err := a.Game.UseFingerprint(r.Context(), roundID, sess.UserID)
 	switch {
 	case errors.Is(err, game.ErrNoFingerprint):
 		// Hint not consumed; offer the other hint if available.
 		fifty, _ := a.hintState(r, roundID, sess.UserID)
 		view.Options = a.currentOptions(r, roundID)
-		view.Note = "This person has no other eligible title yet — hint not used."
+		view.Note = "They haven't watched another title yet — hint not used."
 		view.ShowFifty = !fifty
 		a.renderFragment(w, "fingerprint.html", view)
 		return
@@ -210,9 +259,9 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
 		return
 	}
-	guessID, err := strconv.Atoi(r.PostFormValue("user_id"))
+	guessID, err := strconv.Atoi(r.PostFormValue("guess_id"))
 	if err != nil {
-		http.Error(w, "missing user_id", http.StatusBadRequest)
+		http.Error(w, "missing guess_id", http.StatusBadRequest)
 		return
 	}
 	reveal, err := a.Game.SubmitGuess(r.Context(), roundID, sess.UserID, guessID)
@@ -252,20 +301,29 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 	a.Log.Debug("guess scored",
 		"user", sess.UserID, "round", roundID, "guess", guessID,
 		"correct", reveal.Reveal.Correct, "points", reveal.Reveal.Points, "streak", reveal.Reveal.Streak)
+	if reveal.Bonus {
+		// Bonus answers replace the bonus card inside the reveal.
+		a.renderFragment(w, "bonus-result.html", bonusResultView{
+			Correct:     reveal.Reveal.Correct,
+			AnswerNames: reveal.Reveal.AnswerNames,
+			Points:      reveal.Reveal.Points,
+		})
+		return
+	}
 	a.renderFragment(w, "reveal.html", revealView{Reveal: reveal.Reveal, RoundID: roundID})
+}
+
+// bonusResultView is the client-safe projection of a bonus answer.
+type bonusResultView struct {
+	Correct     bool
+	AnswerNames []string
+	Points      int
 }
 
 // revealView is the client-safe projection of a reveal.
 type revealView struct {
 	game.Reveal
 	RoundID int
-}
-
-func (v revealView) RequestedLabel() string {
-	if v.RequestedAt.IsZero() {
-		return ""
-	}
-	return "requested " + v.RequestedAt.Format("January 2006")
 }
 
 func (a *App) renderFragment(w http.ResponseWriter, name string, data any) {

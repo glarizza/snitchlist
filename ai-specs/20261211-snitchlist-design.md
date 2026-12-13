@@ -700,6 +700,19 @@ this design doc in favor of individual issues.
   Challenge modes fully removed (sets/seasons/modes code, routes, templates,
   `ROUND_FILTER`); classic request game keeps running until phase 2 swaps in
   the question engine. TDD throughout; race + vuln green.
+- **2026-12-13 — Watch game phase 2 (v0.3.0): the question engine.** See
+  `ai-specs/20261212-watch-engine-plan.md` (implemented). The classic
+  who-requested round flow is replaced by the watch question engine:
+  structures who_watched / who_didnt_watch / which_watched chosen per round
+  by watch-data density (least-recently-used first, graceful degradation),
+  answer-SET scoring ("any listed id scores"), 2 guesses (100/50), watch-
+  native fingerprint hint ("they also watched…"), and a flat-25 bonus
+  question after every reveal (other watcher / other title / who requested
+  it). Migration 0014 rebuilt rounds (question_type, options, answer_ids,
+  bonus_of); old rounds dropped (scores restart). Privacy deletions are now
+  answer-set-aware (json_each over answer_ids/options — decoy membership
+  deletes too). Round/reveal templates replaced; leaderboard/export/healthz
+  unaffected. TDD throughout; race + vuln green. Themes remain future work.
 
 ## 18. Addendum (2026-12-11, DRAFT — pending the owner approval)
 

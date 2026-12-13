@@ -32,7 +32,7 @@ type Config struct {
 	TrustProxyHeaders bool
 	MinDecoys         int
 	RoundOptions      int // options per round (answer + decoys); default 6
-	GuessesPerRound   int // attempts before the answer is revealed; default 3
+	GuessesPerRound   int // attempts before the answer is revealed; default 2 (watch game)
 	// Watch data (optional; design doc §18.2).
 	TautulliURL string
 	TautulliKey string
@@ -155,7 +155,7 @@ func load(getenv func(string) string) (Config, error) {
 		}
 	}
 
-	c.GuessesPerRound = 3
+	c.GuessesPerRound = 2
 	if v := strings.TrimSpace(getenv("GUESSES_PER_ROUND")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {

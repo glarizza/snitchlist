@@ -1,55 +1,41 @@
 <div id="game" class="card">
-  {{if .PosterPath}}
-    <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
-  {{else}}
-    <div class="titlecard">{{.Title}}</div>
+  {{if .HasMedia}}
+    {{if .PosterPath}}
+      <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
+    {{else}}
+      <div class="titlecard">{{.Title}}</div>
+    {{end}}
+    <p class="meta">
+      <span class="badge">{{if eq .MediaType "tv"}}TV{{else}}Movie{{end}}</span>
+      {{if .Year}} · {{.Year}}{{end}}
+    </p>
+    <h2>{{.Title}}</h2>
   {{end}}
-  <p class="meta">
-    <span class="badge">{{if eq .MediaType "tv"}}TV{{else}}Movie{{end}}</span>
-    {{if .Year}} · {{.Year}}{{end}}
-  </p>
-  <h2>{{.Title}}</h2>
-  <p><button class="hint" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
-     hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
-     <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
-  <div id="about"></div>
   {{if .Correct}}
     <h3 class="correct">🎉 Correct!</h3>
   {{else}}
     <h3 class="wrong">❌ Not quite.</h3>
   {{end}}
-  <p>It was <strong>{{.Answer.DisplayName}}</strong>.</p>
-  {{with .RequestedLabel}}<p class="meta">{{.}}</p>{{end}}
-  {{if .CoRequesters}}
-    <p class="meta">Also requested by
-      {{range $i, $c := .CoRequesters}}{{if $i}}, {{end}}{{$c.DisplayName}}{{end}}.</p>
-  {{end}}
-  {{if gt .OthersCorrect 0}}
-    <p class="meta">{{.OthersCorrect}} other player{{if gt .OthersCorrect 1}}s{{end}} got this right.</p>
-  {{end}}
-  {{if .WatchTracked}}
-    {{if gt .WatchedBy 0}}
-      {{if and .RequesterWatchedKnown .RequesterWatched}}
-        {{if gt .WatchersBeyond 0}}
-          <p class="meta">📺 Watched by {{.WatchedBy}} people — {{.Answer.DisplayName}} was one of them.</p>
-        {{else}}
-          <p class="meta">📺 …and {{.Answer.DisplayName}} watched it too.</p>
-        {{end}}
-      {{else if .RequesterWatchedKnown}}
-        {{if gt .WatchersBeyond 0}}
-          <p class="meta">📺 Watched by {{.WatchedBy}} people. {{.Answer.DisplayName}} was not among them.</p>
-        {{else}}
-          <p class="meta">📺 …and {{.Answer.DisplayName}} never watched it. 👀</p>
-        {{end}}
-      {{else}}
-        <p class="meta">📺 Watched by {{.WatchedBy}} people.</p>
-      {{end}}
-    {{else}}
-      <p class="meta">📺 Never watched — a true hidden gem.</p>
-    {{end}}
+  <p>It was <strong>{{range $i, $n := .AnswerNames}}{{if $i}}, {{end}}{{$n}}{{end}}</strong>.</p>
+  {{if gt .WatchedBy 0}}
+    <p class="meta">📺 Watched by {{.WatchedBy}} people.</p>
+  {{else if .HasMedia}}
+    <p class="meta">📺 Never watched — a true hidden gem.</p>
   {{end}}
   <p class="meta">
     +{{.Points}} pts · streak {{.Streak}} · total {{.TotalPoints}}
   </p>
+  {{if .Bonus}}
+    <div id="bonus-card" class="card" style="margin-top:1rem">
+      <h3>🎁 {{.Bonus.Prompt}}</h3>
+      <div class="options">
+        {{range .Bonus.Options}}
+          <button class="opt" hx-post="/round/{{$.Bonus.RoundID}}/guess"
+                  hx-target="#bonus-card" hx-swap="outerHTML"
+                  hx-vals='{"guess_id": {{.ID}}}'>{{if eq .Kind "media"}}{{.DisplayName}}{{if .Year}} ({{.Year}}){{end}}{{else}}{{.DisplayName}}{{end}}</button>
+        {{end}}
+      </div>
+    </div>
+  {{end}}
   <button class="next" hx-post="/round" hx-target="#game" hx-swap="outerHTML">Next →</button>
 </div>

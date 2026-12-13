@@ -62,20 +62,18 @@ func TestHTTPSRedirect(t *testing.T) {
 }
 
 func TestInvalidGuessRejected(t *testing.T) {
-	app, _, playerID, token := gameWorld(t)
-	round, err := app.Game.NewRound(t.Context(), playerID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// User 12345 is not a user and not an option.
-	w := do(app, http.MethodPost, "/round/"+itoa(round.ID)+"/guess", token,
-		map[string][]string{"user_id": {"12345"}})
+	app, db, playerID, token := gameWorld(t)
+	do(app, http.MethodPost, "/round", token, nil)
+	roundID, _, optionIDs, _ := currentRound(t, db, playerID)
+	// 12345 is not an option.
+	w := do(app, http.MethodPost, "/round/"+itoa(roundID)+"/guess", token,
+		map[string][]string{"guess_id": {"12345"}})
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("crafted guess = %d, want 400", w.Code)
 	}
 	// The round remains playable with a real option.
-	w = do(app, http.MethodPost, "/round/"+itoa(round.ID)+"/guess", token,
-		map[string][]string{"user_id": {itoa(round.Options[0].UserID)}})
+	w = do(app, http.MethodPost, "/round/"+itoa(roundID)+"/guess", token,
+		map[string][]string{"guess_id": {itoa(optionIDs[0])}})
 	if w.Code != http.StatusOK {
 		t.Errorf("valid guess after rejected one = %d", w.Code)
 	}

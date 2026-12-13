@@ -298,7 +298,6 @@ func TestPrivacyNoLeaksAfterOptOut(t *testing.T) {
 	}
 
 	// Game surfaces: many rounds to widen coverage (options + reveals).
-	g := app.Game
 	for i := 0; i < 12; i++ {
 		w := do(app, http.MethodPost, "/round", bobToken, nil)
 		if w.Code != http.StatusOK {
@@ -307,15 +306,24 @@ func TestPrivacyNoLeaksAfterOptOut(t *testing.T) {
 		checkNames("round", w.Body.String())
 		checkIDs("round", w.Body.String())
 
-		round, err := g.NewRound(context.Background(), bobID)
+		// Answer via the engine to produce a reveal through HTTP: read the
+		// newest unanswered round's answer set server-side, guess it.
+		var roundID int
+		var ansJSON string
+		err := app.DB.QueryRow(`SELECT id, answer_ids FROM rounds
+			WHERE player_id = ? AND answered_at IS NULL ORDER BY id DESC LIMIT 1`,
+			bobID).Scan(&roundID, &ansJSON)
 		if err != nil {
 			break // pool exhausted
 		}
-		_ = round
-		// Answer via the engine to produce a reveal through HTTP.
+		var answers []int
+		_ = json.Unmarshal([]byte(ansJSON), &answers)
+		if len(answers) == 0 {
+			break
+		}
 		w = do(app, http.MethodPost,
-			fmt.Sprintf("/round/%d/guess", round.ID), bobToken,
-			url.Values{"user_id": {fmtID(round.AnswerUserID)}})
+			fmt.Sprintf("/round/%d/guess", roundID), bobToken,
+			url.Values{"guess_id": {fmtID(answers[0])}})
 		if w.Code == http.StatusOK {
 			checkNames("reveal", w.Body.String())
 			checkIDs("reveal", w.Body.String())

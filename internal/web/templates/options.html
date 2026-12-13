@@ -1,5 +1,15 @@
+{{define "hint-buttons"}}
+{{if or .ShowFifty .ShowFingerprint}}
+<p class="hints">
+  {{if .ShowFifty}}<button class="hint" hx-post="/round/{{.RoundID}}/hint"
+    hx-target="#options" hx-swap="innerHTML">✂️ 50/50 (big point cut)</button>{{end}}
+  {{if .ShowFingerprint}}<button class="hint" hx-post="/round/{{.RoundID}}/hint/same"
+    hx-target="#options" hx-swap="innerHTML">🎬 They also watched… (small cut)</button>{{end}}
+</p>
+{{end}}
+{{end}}
 {{range .Options}}
   <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"
-          hx-vals='{"user_id": {{.UserID}}}'>{{.DisplayName}}</button>
+          hx-vals='{"guess_id": {{.ID}}}'>{{if eq .Kind "media"}}{{.DisplayName}}{{if .Year}} ({{.Year}}){{end}}{{else}}{{.DisplayName}}{{end}}</button>
 {{end}}
 {{template "hint-buttons" .}}
