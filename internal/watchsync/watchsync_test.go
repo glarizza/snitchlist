@@ -146,13 +146,17 @@ func TestWatchSyncAggregates(t *testing.T) {
 		t.Errorf("result = %+v", res)
 	}
 	var views, distinct int
-	var last string
-	if err := db.QueryRow(`SELECT views, distinct_viewers, last_watched_at FROM watch_stats ws
-		JOIN media m ON m.id = ws.media_id WHERE m.tmdb_id = 550`).Scan(&views, &distinct, &last); err != nil {
+	var last, first string
+	if err := db.QueryRow(`SELECT views, distinct_viewers, last_watched_at, first_watched_at FROM watch_stats ws
+		JOIN media m ON m.id = ws.media_id WHERE m.tmdb_id = 550`).Scan(&views, &distinct, &last, &first); err != nil {
 		t.Fatal(err)
 	}
 	if views != 3 || distinct != 2 {
 		t.Errorf("movie stats = views %d distinct %d, want 3/2", views, distinct)
+	}
+	// Seasonal-mode watch window: first and last watched timestamps.
+	if first == "" || last == "" || first > last {
+		t.Errorf("watch window = [%q, %q], want ordered non-empty", first, last)
 	}
 	if err := db.QueryRow(`SELECT views, distinct_viewers FROM watch_stats ws
 		JOIN media m ON m.id = ws.media_id WHERE m.tmdb_id = 1396`).Scan(&views, &distinct); err != nil {
@@ -161,7 +165,6 @@ func TestWatchSyncAggregates(t *testing.T) {
 	if views != 2 || distinct != 2 {
 		t.Errorf("show stats = views %d distinct %d, want 2/2", views, distinct)
 	}
-	_ = last
 }
 
 func TestWatchSyncPrivacyNoUserIdentityStored(t *testing.T) {

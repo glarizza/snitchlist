@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{.CSRFToken}}">
+  <title>Guess Who? — Leaderboard</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+    .wrap { max-width: 30rem; margin: 0 auto; padding: 1.5rem 1rem; }
+    .card { background: #1c1c1e; border-radius: 14px; padding: 1rem 1.2rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+    td, th { text-align: left; padding: 0.45rem 0.4rem; border-bottom: 1px solid #2c2c2e; }
+    .me { color: #e5a00d; }
+    .muted { color: #999; font-size: 0.85rem; }
+    a { color: #64d2ff; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>🏆 Leaderboard</h1>
+    <div class="card">
+      <table>
+        <tr><th>#</th><th>Player</th><th>Points</th><th>Rounds</th><th>Accuracy</th></tr>
+        {{range $i, $r := .Board}}
+        <tr{{if eq $r.Name $.Me}} class="me"{{end}}>
+          <td>{{add $i 1}}</td>
+          <td>{{$r.Name}}</td>
+          <td>{{$r.Points}}</td>
+          <td>{{$r.Rounds}}</td>
+          <td class="muted">{{$r.Accuracy}}%</td>
+        </tr>
+        {{else}}
+        <tr><td colspan="5" class="muted">No rounds played yet.</td></tr>
+        {{end}}
+      </table>
+    </div>
+    <p class="muted">Players who hid themselves in Settings don't appear here —
+      but their rounds still count in the game.</p>
+    <p><a href="/play">← Back to the game</a></p>
+  </div>
+</body>
+</html>

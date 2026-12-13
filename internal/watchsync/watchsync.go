@@ -131,7 +131,20 @@ func (s *Syncer) page() int {
 type agg struct {
 	views int
 	users map[int64]bool
+	first time.Time
 	last  time.Time
+}
+
+// watchWindow returns the min/max watched timestamps; both are zero when
+// unset. The pair is stored for seasonal challenge modes (M5).
+func (a *agg) watchWindow() (first, last any) {
+	if !a.first.IsZero() {
+		first = a.first.UTC().Format(time.RFC3339)
+	}
+	if !a.last.IsZero() {
+		last = a.last.UTC().Format(time.RFC3339)
+	}
+	return first, last
 }
 
 // RunOnce performs one full watch-history aggregation pass.
@@ -167,8 +180,12 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			if r.UserID != 0 {
 				a.users[r.UserID] = true
 			}
-			if t := time.Unix(r.Date, 0); t.After(a.last) {
+			t := time.Unix(r.Date, 0)
+			if a.last.IsZero() || t.After(a.last) {
 				a.last = t
+			}
+			if a.first.IsZero() || t.Before(a.first) {
+				a.first = t
 			}
 		}
 		start += len(rows)
@@ -208,6 +225,9 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		}
 		if a.last.After(dst.last) {
 			dst.last = a.last
+		}
+		if dst.first.IsZero() || (!a.first.IsZero() && a.first.Before(dst.first)) {
+			dst.first = a.first
 		}
 	}
 
@@ -261,19 +281,21 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			}
 		}
 		infos[mediaID] = info
+		firstTS, lastTS := a.watchWindow()
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO watch_stats (media_id, views, distinct_viewers, last_watched_at, synced_at,
-			                         requester_watched, watchers_beyond_requester)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+			                         requester_watched, watchers_beyond_requester, first_watched_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(media_id) DO UPDATE SET
 				views = excluded.views,
 				distinct_viewers = excluded.distinct_viewers,
 				last_watched_at = excluded.last_watched_at,
 				synced_at = excluded.synced_at,
 				requester_watched = excluded.requester_watched,
-				watchers_beyond_requester = excluded.watchers_beyond_requester`,
-			mediaID, a.views, info.distinct, a.last.Format(time.RFC3339), ts,
-			nullIfNegOne(info.requesterWat), info.beyond)
+				watchers_beyond_requester = excluded.watchers_beyond_requester,
+				first_watched_at = COALESCE(watch_stats.first_watched_at, excluded.first_watched_at)`,
+			mediaID, a.views, info.distinct, lastTS, ts,
+			nullIfNegOne(info.requesterWat), info.beyond, firstTS)
 		if err != nil {
 			s.recordError(err)
 			return res, fmt.Errorf("upsert watch_stats: %w", err)

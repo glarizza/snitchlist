@@ -112,6 +112,12 @@ func run() error {
 		WatchFilter: cfg.RoundFilter}
 	app.Seerr = client
 	app.Privacy = &privacy.Service{DB: db}
+	tzLoc, tzErr := time.LoadLocation(cfg.TZ)
+	if tzErr != nil {
+		log.Warn("bad TZ, using UTC", "tz", cfg.TZ, "error", tzErr)
+		tzLoc = time.UTC
+	}
+	app.Sets = &game.Sets{DB: db, Game: app.Game, Loc: tzLoc}
 	app.AdminSeerrIDs = cfg.AdminSeerrIDs
 	app.OptedOutCanPlay = cfg.OptedOutCanPlay
 	app.RunSync = func() {

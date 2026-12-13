@@ -51,5 +51,9 @@
   <p class="meta">
     +{{.Points}} pts · streak {{.Streak}} · total {{.TotalPoints}}
   </p>
-  <button class="next" hx-post="/round" hx-target="#game" hx-swap="outerHTML">Next →</button>
+  {{if .SetID}}
+    <a class="next" href="/set/{{.SetID}}" style="text-align:center;text-decoration:none;">Next →</a>
+  {{else}}
+    <button class="next" hx-post="/round" hx-target="#game" hx-swap="outerHTML">Next →</button>
+  {{end}}
 </div>

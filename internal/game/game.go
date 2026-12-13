@@ -224,7 +224,7 @@ func (g *Game) NewRound(ctx context.Context, playerID int) (Round, error) {
 	// rounds, never a strict interval (the owner, 2026-12-11).
 	primary, secondary := g.orderOwnCandidates(list, playerID)
 	for _, c := range primary {
-		round, err := g.buildRound(ctx, playerID, c)
+		round, err := g.buildRound(ctx, playerID, c, roundMeta{mode: "classic"})
 		if err == nil {
 			return round, nil
 		}
@@ -233,7 +233,7 @@ func (g *Game) NewRound(ctx context.Context, playerID int) (Round, error) {
 		}
 	}
 	for _, c := range secondary {
-		round, err := g.buildRound(ctx, playerID, c)
+		round, err := g.buildRound(ctx, playerID, c, roundMeta{mode: "classic"})
 		if err == nil {
 			return round, nil
 		}
@@ -266,7 +266,7 @@ func (g *Game) orderOwnCandidates(list []candidate, playerID int) (primary, seco
 	return others, own
 }
 
-func (g *Game) buildRound(ctx context.Context, playerID int, c candidate) (Round, error) {
+func (g *Game) buildRound(ctx context.Context, playerID int, c candidate, meta roundMeta) (Round, error) {
 	decoys, err := g.pickDecoys(ctx, playerID, c.mediaID, c.answerUserID)
 	if err != nil {
 		return Round{}, err
@@ -290,10 +290,24 @@ func (g *Game) buildRound(ctx context.Context, playerID int, c candidate) (Round
 	if err != nil {
 		return Round{}, err
 	}
+	mode := meta.mode
+	if mode == "" {
+		mode = "classic"
+	}
+	var dailyDate, setID, setIdx any
+	if meta.dailyDate != "" {
+		dailyDate = meta.dailyDate
+	}
+	if meta.setID > 0 {
+		setID = meta.setID
+		setIdx = meta.setIdx
+	}
 	res, err := g.DB.ExecContext(ctx, `
-		INSERT INTO rounds (player_id, media_id, answer_user_id, options, mode, created_at)
-		VALUES (?, ?, ?, ?, 'classic', ?)`,
-		playerID, c.mediaID, c.answerUserID, string(optsJSON), ts)
+		INSERT INTO rounds (player_id, media_id, answer_user_id, options, mode,
+		                     daily_date, set_id, set_idx, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		playerID, c.mediaID, c.answerUserID, string(optsJSON), mode,
+		dailyDate, setID, setIdx, ts)
 	if err != nil {
 		return Round{}, err
 	}
@@ -308,6 +322,41 @@ func (g *Game) buildRound(ctx context.Context, playerID int, c candidate) (Round
 		MediaType: c.mediaType, PosterPath: c.poster, Options: options,
 		AnswerUserID: c.answerUserID,
 	}, nil
+}
+
+// roundMeta carries challenge-mode metadata into round creation.
+type roundMeta struct {
+	mode      string // "classic" or a challenge mode
+	dailyDate string // set for daily mode rounds (unique-per-day index)
+	setID     int    // 0 = not in a set
+	setIdx    int
+}
+
+// RoundFromRow rebuilds a Round (without reveal state) from a stored round
+// id — used to re-serve an in-progress set round.
+func (g *Game) RoundFromRow(ctx context.Context, roundID int) (*Round, error) {
+	var r Round
+	var optionsJSON string
+	err := g.DB.QueryRowContext(ctx, `
+		SELECT r.media_id, r.answer_user_id, r.options,
+		       m.title, COALESCE(m.year,0), m.media_type, COALESCE(m.poster_path,'')
+		FROM rounds r JOIN media m ON m.id = r.media_id
+		WHERE r.id = ?`, roundID).
+		Scan(&r.MediaID, &r.AnswerUserID, &optionsJSON, &r.Title, &r.Year, &r.MediaType, &r.PosterPath)
+	if err != nil {
+		return nil, err
+	}
+	r.ID = roundID
+	var ids []int
+	if err := json.Unmarshal([]byte(optionsJSON), &ids); err != nil {
+		return nil, err
+	}
+	opts, err := g.optionsByID(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	r.Options = opts
+	return &r, nil
 }
 
 // pickDecoys returns weighted-random decoys (design doc §6.4): eligible

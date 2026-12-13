@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{.CSRFToken}}">
+  <title>Guess Who? — {{.Label}}</title>
+  <script src="/static/htmx.min.js"></script>
+  <script>
+    document.addEventListener('htmx:configRequest', function (e) {
+      e.detail.headers['X-CSRF-Token'] =
+        document.querySelector('meta[name=csrf-token]').content;
+    });
+  </script>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+    .wrap { max-width: 30rem; margin: 0 auto; padding: 1rem; }
+    .card { background: #1c1c1e; border-radius: 14px; padding: 1rem; margin-bottom: 1rem; }
+    .hdr { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.6rem; }
+    .hdr h1 { font-size: 1.15rem; margin: 0; }
+    .prog { color: #999; font-size: 0.9rem; }
+    .bar { height: 6px; background: #2c2c2e; border-radius: 3px; overflow: hidden; margin-bottom: 1rem; }
+    .bar > div { height: 100%; background: #e5a00d; }
+    .options { display: grid; gap: 0.6rem; }
+    .opt { padding: 0.9rem; font-size: 1.05rem; border-radius: 10px; border: 1px solid #444;
+           background: #2c2c2e; color: #eee; cursor: pointer; text-align: left; }
+    .hint { background: none; border: none; color: #e5a00d; cursor: pointer; font-size: 0.95rem; }
+    .hints { margin: 0.6rem 0 0; display: flex; flex-direction: column; gap: 0.4rem; align-items: flex-start; }
+    .fhint { background: #232326; border: 1px dashed #555; border-radius: 10px;
+             padding: 0.7rem; font-size: 0.95rem; text-align: center; }
+    .fposter { width: 64px; border-radius: 6px; display: block; margin: 0.4rem auto; }
+    .about { background: #232326; border-radius: 10px; padding: 0.8rem; margin-top: 0.6rem;
+             font-size: 0.95rem; text-align: left; line-height: 1.45; }
+    .about .tmdb { color: #64d2ff; }
+    .credits-line { color: #bbb; font-size: 0.9rem; margin: 0.3rem 0 0; }
+    .poster { width: 100%; border-radius: 10px; }
+    .titlecard { display: flex; align-items: center; justify-content: center; height: 12rem;
+                 background: #2c2c2e; border-radius: 10px; font-size: 1.3rem; text-align: center; padding: 1rem; }
+    .meta { color: #999; font-size: 0.9rem; margin: 0.4rem 0; }
+    .badge { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 6px;
+             background: #333; font-size: 0.8rem; }
+    .correct { color: #30d158; }
+    .wrong { color: #ff453a; }
+    .next { display: block; width: 100%; padding: 1rem; font-size: 1.1rem; border-radius: 10px;
+            border: none; background: #e5a00d; color: #000; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+    td, th { text-align: left; padding: 0.4rem; border-bottom: 1px solid #2c2c2e; }
+    a.link { color: #888; font-size: 0.85rem; text-decoration: none; }
+    .score { font-size: 2rem; font-weight: 700; color: #e5a00d; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <h1>{{.Label}}</h1>
+      <span class="prog">
+        {{if .Complete}}done{{else}}round {{add .NextIdx 1}} of {{.Size}}{{end}}
+      </span>
+    </div>
+    <div class="bar"><div style="width: {{.Percent}}%"></div></div>
+    {{if .Round}}
+      {{template "round.html" .Round}}
+    {{else}}
+      <div class="card" style="text-align:center">
+        <p style="margin:0.2rem 0;color:#999">Your score</p>
+        <p class="score">{{.Points}} pts</p>
+        <p class="meta">{{.Correct}} of {{.Size}} correct</p>
+      </div>
+      {{if .Standings}}
+      <div class="card">
+        <h2 style="margin-top:0;font-size:1.05rem">Standings</h2>
+        <table>
+          <tr><th>#</th><th>Player</th><th>Correct</th><th>Points</th></tr>
+          {{range $i, $s := .Standings}}
+          <tr>
+            <td>{{add $i 1}}</td><td>{{$s.Name}}</td><td>{{$s.Correct}}</td><td>{{$s.Points}}</td>
+          </tr>
+          {{end}}
+        </table>
+      </div>
+      {{end}}
+      <p><a class="link" href="/play">← More modes</a> · <a class="link" href="/leaderboard">🏆 Leaderboard</a></p>
+    {{end}}
+  </div>
+</body>
+</html>

@@ -62,6 +62,7 @@ func gameWorld(t *testing.T) (*App, *sql.DB, int, string) {
 	app.Game = &game.Game{DB: db, Rand: rand.New(rand.NewSource(9))}
 	app.Privacy = &privacy.Service{DB: db}
 	app.OptedOutCanPlay = true
+	app.Sets = &game.Sets{DB: db, Game: app.Game}
 	sess, err := app.Sessions.Create(t.Context(), 2) // Bob plays
 	if err != nil {
 		t.Fatal(err)

@@ -44,6 +44,8 @@ type App struct {
 	// RunSync triggers an immediate Seerr sync (admin "sync now"); nil
 	// disables the button's action.
 	RunSync func()
+	// Sets runs challenge-mode sets (M5). Nil disables the mode UI.
+	Sets *game.Sets
 	// Admin policy (design doc §11).
 	AdminSeerrIDs   []int
 	OptedOutCanPlay bool
@@ -57,7 +59,9 @@ type App struct {
 
 // NewApp parses templates and loads (or creates) the stable Plex client ID.
 func NewApp(db *sql.DB, plex plexauth.Service, appURL string, log *slog.Logger) (*App, error) {
-	tmpl, err := template.ParseFS(templateFS, "templates/*.html")
+	tmpl, err := template.New("guesswho").Funcs(template.FuncMap{
+		"add": func(a, b int) int { return a + b },
+	}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +106,9 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /notice", a.requireSession(a.handleNotice))
 	mux.HandleFunc("POST /notice/ack", a.requireSession(a.handleNoticeAck))
 	mux.HandleFunc("POST /notice/optout", a.requireSession(a.handleNoticeOptOut))
+	mux.HandleFunc("GET /mode/{mode}", a.requireSession(a.handleStartMode))
+	mux.HandleFunc("GET /set/{id}", a.requireSession(a.handleSet))
+	mux.HandleFunc("GET /leaderboard", a.requireSession(a.handleLeaderboard))
 	mux.HandleFunc("GET /settings", a.requireSession(a.handleSettings))
 	mux.HandleFunc("POST /settings", a.requireSession(a.handleSettingsPost))
 	mux.HandleFunc("GET /me/requests", a.requireSession(a.handleMyRequests))
