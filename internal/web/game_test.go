@@ -548,3 +548,68 @@ func TestWatchedCountPluralizes(t *testing.T) {
 		}
 	}
 }
+
+// End-to-end: five finalized rounds end the match; the next deal renders
+// the recap (scorecard, "Play again", "Did you know?"); /match/start opens
+// a fresh match and deals straight into a question.
+func TestMatchRecapFlow(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+
+	// First deal starts the first match automatically.
+	w := do(app, http.MethodPost, "/round", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("first round = %d", w.Code)
+	}
+	for i := 0; i < 5; i++ {
+		roundID, _, _, answers := currentRound(t, db, playerID)
+		if len(answers) == 0 {
+			t.Fatalf("round %d has no answers", roundID)
+		}
+		form := url.Values{"guess_id": {strconv.Itoa(answers[0])}}
+		w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token, form)
+		if w.Code != http.StatusOK {
+			t.Fatalf("guess %d: %d", i, w.Code)
+		}
+		if i < 4 {
+			if w := do(app, http.MethodPost, "/round", token, nil); w.Code != http.StatusOK {
+				t.Fatalf("deal %d: %d", i+2, w.Code)
+			}
+		}
+	}
+
+	// Match finished → recap, not another question.
+	w = do(app, http.MethodPost, "/round", token, nil)
+	body := w.Body.String()
+	if w.Code != http.StatusOK {
+		t.Fatalf("recap deal = %d", w.Code)
+	}
+	for _, want := range []string{"Match complete", "Play again", "Did you know", "first-try"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("recap missing %q", want)
+		}
+	}
+
+	// Play again: fresh match, straight into a question.
+	w = do(app, http.MethodPost, "/match/start", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("match/start = %d", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "Match complete") {
+		t.Error("match/start returned a recap instead of a question")
+	}
+	roundID, _, _, _ := currentRound(t, db, playerID)
+	var matchID int
+	if err := db.QueryRow(`SELECT COALESCE(match_id, 0) FROM rounds WHERE id = ?`, roundID).Scan(&matchID); err != nil {
+		t.Fatal(err)
+	}
+	if matchID == 0 {
+		t.Error("fresh round is not tagged with a match")
+	}
+	var matches int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM matches WHERE player_id = ?`, playerID).Scan(&matches); err != nil {
+		t.Fatal(err)
+	}
+	if matches != 2 {
+		t.Errorf("matches = %d, want 2 (finished + fresh)", matches)
+	}
+}

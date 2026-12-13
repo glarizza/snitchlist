@@ -112,7 +112,8 @@ func run() error {
 		return fmt.Errorf("init web app: %w", err)
 	}
 	plexSvc.ClientIdentifier = app.ClientID()
-	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound}
+	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound,
+		MatchQuestions: cfg.MatchQuestions}
 	app.Seerr = client
 	app.Privacy = &privacy.Service{DB: db}
 	app.AdminSeerrIDs = cfg.AdminSeerrIDs

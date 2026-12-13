@@ -33,6 +33,7 @@ type Config struct {
 	MinDecoys         int
 	RoundOptions      int // options per round (answer + decoys); default 6
 	GuessesPerRound   int // attempts before the answer is revealed; default 2 (watch game)
+	MatchQuestions    int // main questions per match; default 5 (match recap)
 	// Watch data (optional; design doc §18.2).
 	TautulliURL string
 	TautulliKey string
@@ -162,6 +163,16 @@ func load(getenv func(string) string) (Config, error) {
 			errs = append(errs, fmt.Sprintf("GUESSES_PER_ROUND %q is not an integer >= 1", v))
 		} else {
 			c.GuessesPerRound = n
+		}
+	}
+
+	c.MatchQuestions = 5
+	if v := strings.TrimSpace(getenv("MATCH_QUESTIONS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 3 || n > 30 {
+			errs = append(errs, fmt.Sprintf("MATCH_QUESTIONS %q is not an integer in 3..30", v))
+		} else {
+			c.MatchQuestions = n
 		}
 	}
 

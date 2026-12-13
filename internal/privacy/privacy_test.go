@@ -389,3 +389,85 @@ func TestSetGameAdminAndApprove(t *testing.T) {
 		t.Error("anonymous event has an actor")
 	}
 }
+
+// Matches are the user's gameplay record: exported with everything else,
+// removed on opt-out (with surviving rounds detached, never orphaned), and
+// removed by DeleteMyData.
+func TestMatchesFollowPrivacy(t *testing.T) {
+	db := testDB(t)
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	m := seedMedia(t, db, 7, "Match Movie")
+	ctx := context.Background()
+
+	res, err := db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (1, '2026-12-11T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchID, _ := res.LastInsertId()
+
+	// Round 20: Alice's, answer set mentions Bob → deleted on opt-out.
+	seedRound(t, db, 20, 1, m, 2, 2)
+	// Round 21: Alice's, mentions nobody but is tagged with her match →
+	// survives opt-out but must be DETACHED from the deleted match.
+	if _, err := db.Exec(`INSERT INTO rounds
+		(id, player_id, media_id, question_type, options, answer_ids, created_at, match_id)
+		VALUES (21, 1, ?, 'who_watched', '[2]', '[2]', '2026-12-11T00:00:00Z', ?)`, m, matchID); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Service{DB: db}
+
+	// Export parity: the match rides along with the rest of the user's data.
+	data, err := s.ExportData(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generic struct {
+		Matches []struct {
+			ID      int    `json:"id"`
+			Started string `json:"started_at"`
+		} `json:"matches"`
+	}
+	if err := json.Unmarshal(blob, &generic); err != nil {
+		t.Fatal(err)
+	}
+	if len(generic.Matches) != 1 || generic.Matches[0].ID != int(matchID) {
+		t.Errorf("exported matches = %s", blob)
+	}
+
+	// Opt-out: the match goes; the surviving round is detached, not orphaned.
+	if err := s.OptOut(ctx, 2, 1, "self"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	db.QueryRow(`SELECT COUNT(*) FROM matches WHERE player_id = 1`).Scan(&n)
+	if n != 0 {
+		t.Error("opt-out did not remove the user's matches")
+	}
+	var detached sql.NullInt64
+	err = db.QueryRow(`SELECT match_id FROM rounds WHERE id = 21`).Scan(&detached)
+	if err != nil {
+		t.Fatalf("surviving round vanished: %v", err)
+	}
+	if detached.Valid {
+		t.Errorf("surviving round still references deleted match %d", detached.Int64)
+	}
+
+	// DeleteMyData removes the user's matches too.
+	res, err = db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (2, '2026-12-11T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteMyData(ctx, 2, "user asked"); err != nil {
+		t.Fatal(err)
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM matches WHERE player_id = 2`).Scan(&n)
+	if n != 0 {
+		t.Error("DeleteMyData did not remove matches")
+	}
+}

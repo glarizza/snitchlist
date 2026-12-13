@@ -1,6 +1,8 @@
 package game
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"context"
 	"database/sql"
@@ -66,6 +68,9 @@ func newGame(t *testing.T, db *sql.DB) *Game {
 func mustQuestion(t *testing.T, g *Game, playerID int, wantType string) Question {
 	t.Helper()
 	ctx := context.Background()
+	if _, err := g.StartMatch(ctx, playerID); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 25; i++ { // structures rotate; allow retries to hit wantType
 		q, err := g.NewQuestion(ctx, playerID)
 		if err != nil {
@@ -436,6 +441,9 @@ func TestUnansweredRoundIsReserved(t *testing.T) {
 	seedGameWorld(t, db, 16, 16)
 	g := newGame(t, db)
 	ctx := context.Background()
+	if _, err := g.StartMatch(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
 	q1, err := g.NewQuestion(ctx, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -454,6 +462,9 @@ func TestInvalidGuessRejected(t *testing.T) {
 	seedGameWorld(t, db, 16, 16)
 	g := newGame(t, db)
 	ctx := context.Background()
+	if _, err := g.StartMatch(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
 	q, err := g.NewQuestion(ctx, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -474,6 +485,10 @@ func TestOptedOutUsersNeverAppeari(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newGame(t, db)
+	g.MatchQuestions = 1000
+	if _, err := g.StartMatch(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 15; i++ {
 		q, err := g.NewQuestion(ctx, 1)
 		if err != nil {
@@ -499,6 +514,9 @@ func TestNoRoundsOnEmptyPool(t *testing.T) {
 		}
 	}
 	g := newGame(t, db)
+	if _, err := g.StartMatch(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := g.NewQuestion(context.Background(), 1); err != ErrNoRounds {
 		t.Errorf("empty pool err = %v, want ErrNoRounds", err)
 	}
@@ -517,6 +535,9 @@ func TestUnapprovedUsersRemainInPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newGame(t, db)
+	if _, err := g.StartMatch(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
 	q, err := g.NewQuestion(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("NewQuestion with unapproved users: %v", err)
@@ -543,6 +564,10 @@ func TestPoolSkipsMetadataLessMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newGame(t, db)
+	g.MatchQuestions = 1000
+	if _, err := g.StartMatch(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 12; i++ {
 		q, err := g.NewQuestion(ctx, 1)
 		if err != nil {
@@ -606,7 +631,11 @@ func TestAnswerPositionIsRandomized(t *testing.T) {
 	db := testDB(t)
 	seedGameWorld(t, db, 16, 16)
 	g := newGame(t, db)
+	g.MatchQuestions = 1000
 	ctx := context.Background()
+	if _, err := g.StartMatch(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
 	positions := map[int]int{}
 	for i := 0; i < 30; i++ {
 		q, err := g.NewQuestion(ctx, 1)
@@ -663,7 +692,7 @@ func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
 	}
 	g := newGame(t, db)
 	// A finalized main round on media 1 (the single-watcher title).
-	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{1})
+	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{1}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -721,7 +750,7 @@ func TestSingleWatcherSureThingBonusSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newGame(t, db)
-	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{2})
+	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{2}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +788,7 @@ func TestSingleWatcherDifferentRequesterKeepsRequestedBonus(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newGame(t, db)
-	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{2})
+	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{2}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -774,5 +803,295 @@ func TestSingleWatcherDifferentRequesterKeepsRequestedBonus(t *testing.T) {
 	db.QueryRow(`SELECT question_type FROM rounds WHERE id = ?`, b.RoundID).Scan(&qt)
 	if qt != QBonusRequested {
 		t.Errorf("bonus type = %s, want bonus_requested", qt)
+	}
+}
+
+// ---------------------------------------------------------------- matches ----
+
+// A match is a fixed number of main questions; the recap ends the scroll,
+// and "Play again" (StartMatch) begins a fresh one.
+func TestMatchLifecycle(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db) // default match length: 5
+
+	matchID, err := g.StartMatch(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := g.StartMatch(ctx, 1)
+	if err != nil || again != matchID {
+		t.Fatalf("StartMatch not idempotent: %d vs %d (err %v)", again, matchID, err)
+	}
+
+	for i := 0; i < 5; i++ {
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			t.Fatalf("question %d: %v", i+1, err)
+		}
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := g.NewQuestion(ctx, 1); !errors.Is(err, ErrMatchComplete) {
+		t.Errorf("after 5 finalized rounds: err = %v, want ErrMatchComplete", err)
+	}
+
+	r, err := g.MatchRecap(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Total != 5 || r.Correct != 5 || r.FirstTry != 5 || r.BestStreak != 5 {
+		t.Errorf("recap = %+v, want 5/5 correct, 5 first-try, streak 5", r)
+	}
+	if r.Points <= 0 {
+		t.Errorf("recap points = %d, want > 0", r.Points)
+	}
+	// Bonus rounds ride along inside the match but never consume a slot.
+	var bonusInMatch int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM rounds
+		WHERE match_id = ? AND bonus_of IS NOT NULL`, matchID).Scan(&bonusInMatch); err != nil {
+		t.Fatal(err)
+	}
+	if bonusInMatch == 0 {
+		t.Error("no bonus rounds tagged with the match")
+	}
+
+	// Play again: a fresh match, dealable immediately.
+	fresh, err := g.StartMatch(ctx, 1)
+	if err != nil || fresh == matchID {
+		t.Fatalf("fresh match = %d (err %v), want a new id", fresh, err)
+	}
+	if _, err := g.NewQuestion(ctx, 1); err != nil {
+		t.Errorf("dealing into fresh match: %v", err)
+	}
+}
+
+// DealQuestion is the handler's single entry point: first-ever deal starts
+// the first match; a finished match surfaces the recap, never a new deal.
+func TestDealQuestionRecapGate(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	// First-ever deal: no match exists yet — one is started automatically.
+	q, recap, err := g.DealQuestion(ctx, 1)
+	if err != nil || recap != nil {
+		t.Fatalf("first deal: q=%v recap=%v err=%v", q.ID, recap, err)
+	}
+	if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	// Finish the match (4 more).
+	for i := 0; i < 4; i++ {
+		q, _, err := g.DealQuestion(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Now: recap, not a question.
+	q, recap, err = g.DealQuestion(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.ID != 0 || recap == nil {
+		t.Fatalf("finished match: q=%d recap=%v, want recap", q.ID, recap)
+	}
+	if recap.Total != 5 {
+		t.Errorf("recap total = %d, want 5", recap.Total)
+	}
+}
+
+// Recap scorecard math: points, first-try count, best first-try streak, and
+// per-type accuracy.
+func TestRecapAnalytics(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+		VALUES (1, 'Player1', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (1, '2026-12-12T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchID, _ := res.LastInsertId()
+
+	// Five finalized main rounds with known outcomes.
+	rounds := []struct {
+		qt                     string
+		correct, attempts, pts int
+	}{
+		{QWhoWatched, 1, 1, 100},
+		{QWhoDidntWatch, 1, 1, 100}, // streak 2
+		{QWhichWatched, 0, 2, 0},    // streak broken
+		{QWhoWatched, 1, 2, 50},
+		{QWhoWatched, 1, 1, 100},
+	}
+	for i, rd := range rounds {
+		if _, err := db.Exec(`INSERT INTO rounds
+			(player_id, question_type, options, answer_ids, correct, attempts, points,
+			 hint_used, created_at, answered_at, match_id)
+			VALUES (1, ?, '[]', '[]', ?, ?, ?, 0, ?, '2026-12-12T00:00:00Z', ?)`,
+			rd.qt, rd.correct, rd.attempts, rd.pts,
+			fmt.Sprintf("2026-12-12T00:00:0%dZ", i), matchID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE matches SET ended_at = '2026-12-12T01:00:00Z' WHERE id = ?`, matchID); err != nil {
+		t.Fatal(err)
+	}
+
+	g := newGame(t, db)
+	r, err := g.MatchRecap(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Total != 5 || r.Correct != 4 || r.Points != 350 || r.FirstTry != 3 {
+		t.Errorf("scorecard = %+v, want 4/5, 350 pts, 3 first-try", r)
+	}
+	if r.BestStreak != 2 {
+		t.Errorf("best streak = %d, want 2", r.BestStreak)
+	}
+	byType := map[string]RecapTypeRow{}
+	for _, row := range r.Types {
+		byType[row.Type] = row
+	}
+	if row := byType[QWhoWatched]; row.MatchCorrect != 3 || row.MatchTotal != 3 || row.MatchPct != 100 {
+		t.Errorf("who_watched row = %+v", row)
+	}
+	if row := byType[QWhichWatched]; row.MatchCorrect != 0 || row.MatchTotal != 1 {
+		t.Errorf("which_watched row = %+v", row)
+	}
+	if r.Worst != "" {
+		t.Errorf("worst = %q, want none (all-time sample < 10)", r.Worst)
+	}
+}
+
+// "Who are you most like?" picks the closest all-time accuracy profile, and
+// never names an opted-out player.
+func TestRecapPeerProfileAndPrivacy(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for u := 1; u <= 3; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (1, '2026-12-12T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchID, _ := res.LastInsertId()
+	if _, err := db.Exec(`UPDATE matches SET ended_at = '2026-12-12T01:00:00Z' WHERE id = ?`, matchID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed all-time profiles: Player1 8/12, Player2 8/12 (same), Player3 2/12.
+	// Player1's first five rounds belong to the (ended) match; the rest are
+	// legacy untagged rounds — all-time stats must include both.
+	seedProfile := func(uid, correct, matchCount int) {
+		for i := 0; i < 12; i++ {
+			c := 0
+			if i < correct {
+				c = 1
+			}
+			mID := any(nil)
+			if i < matchCount && uid == 1 {
+				mID = matchID
+			}
+			if _, err := db.Exec(`INSERT INTO rounds
+				(player_id, question_type, options, answer_ids, correct, attempts, points,
+				 hint_used, created_at, answered_at, match_id)
+				VALUES (?, 'who_watched', '[]', '[]', ?, 1, ?, 0, ?, '2026-12-12T00:00:00Z', ?)`,
+				uid, c, c*100, fmt.Sprintf("2026-12-11T00:00:%02dZ", i), mID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seedProfile(1, 8, 5)
+	seedProfile(2, 8, 0)
+	seedProfile(3, 2, 0)
+
+	g := newGame(t, db)
+	r, err := g.MatchRecap(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Peer == nil || r.Peer.Name != "Player2" {
+		t.Fatalf("peer = %+v, want Player2 (identical profile)", r.Peer)
+	}
+	if !strings.Contains(r.Peer.Line, "Player2") {
+		t.Errorf("peer line = %q", r.Peer.Line)
+	}
+
+	// Opt Player2 out: the peer must fall to the next-closest profile and
+	// never name the opted-out player.
+	if _, err := db.Exec(`UPDATE users SET opted_out = 1 WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	r, err = g.MatchRecap(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Peer == nil || r.Peer.Name == "Player2" {
+		t.Fatalf("peer after opt-out = %+v, want someone else", r.Peer)
+	}
+}
+
+// Fact privacy: the "#1 watcher" fact never names an opted-out player even
+// when they have watched the most.
+func TestFactTopWatcherRespectsOptOut(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	for u := 1; u <= 3; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE users SET opted_out = 1 WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	for m := 1; m <= 5; m++ {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', 'Title' || ?, 2020, '2026-12-11T00:00:00Z')`, m, 400+m, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fact := func(uid, mediaID int) {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+			uid, mediaID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fact(2, 1)
+	fact(2, 2)
+	fact(2, 3)
+	fact(2, 4)
+	fact(2, 5) // opted-out Player2: 5 titles
+	fact(1, 1)
+	fact(1, 2)
+	fact(1, 3) // Player1: 3 titles
+	fact(3, 1) // Player3: 1 title
+
+	g := newGame(t, db)
+	s, ok := g.factTopWatcher(ctx)
+	if !ok {
+		t.Fatal("no top-watcher fact")
+	}
+	if !strings.Contains(s, "Player1") {
+		t.Errorf("fact = %q, want Player1 (opted-out Player2 excluded)", s)
+	}
+	if strings.Contains(s, "Player2") {
+		t.Errorf("fact names an opted-out user: %q", s)
 	}
 }

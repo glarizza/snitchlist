@@ -93,6 +93,17 @@ func (s *Service) OptOut(ctx context.Context, actorID, targetID int, detail stri
 		`DELETE FROM user_watched WHERE user_id = ?`, targetID); err != nil {
 		return err
 	}
+	// Matches are the opted-out user's gameplay record. Detach any surviving
+	// rounds (match_id FK) before removing the matches themselves.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE rounds SET match_id = NULL
+		WHERE match_id IN (SELECT id FROM matches WHERE player_id = ?)`, targetID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM matches WHERE player_id = ?`, targetID); err != nil {
+		return err
+	}
 	if err := s.audit(ctx, tx, actorID, "opt_out", fmt.Sprint(targetID), detail); err != nil {
 		return err
 	}
@@ -293,6 +304,29 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 		return nil, err
 	}
 
+	// Matches (gameplay record; parity with rounds).
+	mrows, err := s.DB.QueryContext(ctx, `
+		SELECT id, started_at, COALESCE(ended_at, '')
+		FROM matches
+		WHERE player_id = ?
+		ORDER BY id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	var matches []matchExport
+	for mrows.Next() {
+		var e matchExport
+		if err := mrows.Scan(&e.ID, &e.Started, &e.Ended); err != nil {
+			mrows.Close()
+			return nil, err
+		}
+		matches = append(matches, e)
+	}
+	mrows.Close()
+	if err := mrows.Err(); err != nil {
+		return nil, err
+	}
+
 	// Watch facts (privacy amendment §2): the user's own watched titles at
 	// the game's grain — season 0 means movie.
 	wrows, err := s.DB.QueryContext(ctx, `
@@ -349,8 +383,16 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 		},
 		"requests": requests,
 		"rounds":   rounds,
+		"matches":  matches,
 		"watched":  watched,
 	}, nil
+}
+
+// matchExport is one exported match: when it started and (if finished) ended.
+type matchExport struct {
+	ID     int    `json:"id"`
+	Started string `json:"started_at"`
+	Ended   string `json:"ended_at,omitempty"`
 }
 
 // watchedExport is one exported watch fact: the user's watched title at the
@@ -377,6 +419,7 @@ func (s *Service) DeleteMyData(ctx context.Context, userID int, detail string) e
 	}
 	for _, q := range []string{
 		`DELETE FROM rounds WHERE player_id = ?`,
+		`DELETE FROM matches WHERE player_id = ?`,
 		`DELETE FROM sessions WHERE user_id = ?`,
 		`DELETE FROM user_watched WHERE user_id = ?`,
 		`UPDATE users SET notice_ack_at = NULL WHERE id = ?`,

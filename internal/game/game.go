@@ -130,6 +130,9 @@ type Game struct {
 	// GuessesPerRound is how many attempts a player gets before the answer
 	// is revealed. Zero means the default of 2 (watch-game spec §5).
 	GuessesPerRound int
+	// MatchQuestions is the number of MAIN questions per match; zero means
+	// the default of 5 (match-recap spec). Bonus rounds never count.
+	MatchQuestions int
 }
 
 func (g *Game) maxGuesses() int {
@@ -345,6 +348,17 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 		return Question{}, err
 	}
 
+	// Matches give the infinite scroll a beginning and an end: no open
+	// match means the latest one finished — the web layer renders the
+	// recap. (StartMatch is called by the web layer before dealing.)
+	matchID, ok, err := g.openMatchID(ctx, playerID)
+	if err != nil {
+		return Question{}, err
+	}
+	if !ok {
+		return Question{}, ErrMatchComplete
+	}
+
 	types := []string{QWhoWatched, QWhichWatched, QWhoDidntWatch}
 	var available []string
 	counts := map[string]int{}
@@ -383,11 +397,11 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 
 	switch best {
 	case QWhoWatched:
-		return g.buildWhoWatched(ctx, playerID)
+		return g.buildWhoWatched(ctx, playerID, matchID)
 	case QWhichWatched:
-		return g.buildWhichWatched(ctx, playerID)
+		return g.buildWhichWatched(ctx, playerID, matchID)
 	case QWhoDidntWatch:
-		return g.buildWhoDidntWatch(ctx, playerID)
+		return g.buildWhoDidntWatch(ctx, playerID, matchID)
 	}
 	return Question{}, ErrNoRounds
 }
@@ -413,7 +427,7 @@ func (g *Game) pickFrom(ctx context.Context, pool []int, n int, exclude map[int]
 	return picks
 }
 
-func (g *Game) buildWhoWatched(ctx context.Context, playerID int) (Question, error) {
+func (g *Game) buildWhoWatched(ctx context.Context, playerID, matchID int) (Question, error) {
 	titles, err := g.eligibleTitles(ctx, playerID)
 	if err != nil || len(titles) == 0 {
 		return Question{}, ErrNoRounds
@@ -461,10 +475,10 @@ func (g *Game) buildWhoWatched(ctx context.Context, playerID int) (Question, err
 			answers = append(answers, id)
 		}
 	}
-	return g.insertQuestion(ctx, playerID, QWhoWatched, mediaID, 0, ids, answers)
+	return g.insertQuestion(ctx, playerID, QWhoWatched, mediaID, 0, ids, answers, matchID)
 }
 
-func (g *Game) buildWhichWatched(ctx context.Context, playerID int) (Question, error) {
+func (g *Game) buildWhichWatched(ctx context.Context, playerID, matchID int) (Question, error) {
 	// Feature an active user with >=2 watched titles, least-recently-featured.
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT uw.user_id FROM user_watched uw
@@ -514,10 +528,10 @@ func (g *Game) buildWhichWatched(ctx context.Context, playerID int) (Question, e
 			answers = append(answers, id)
 		}
 	}
-	return g.insertQuestion(ctx, playerID, QWhichWatched, 0, userID, ids, answers)
+	return g.insertQuestion(ctx, playerID, QWhichWatched, 0, userID, ids, answers, matchID)
 }
 
-func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID int) (Question, error) {
+func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID, matchID int) (Question, error) {
 	var mediaID int
 	err := g.DB.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT uw.media_id FROM user_watched uw
@@ -590,7 +604,7 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID int) (Question, 
 			answers = append(answers, id)
 		}
 	}
-	return g.insertQuestion(ctx, playerID, QWhoDidntWatch, mediaID, 0, ids, answers)
+	return g.insertQuestion(ctx, playerID, QWhoDidntWatch, mediaID, 0, ids, answers, matchID)
 }
 
 // insertQuestion stores a round and returns it. Main questions allow
@@ -602,7 +616,7 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID int) (Question, 
 // playtest-reported dead giveaway. (Design doc §6.4 always required this;
 // the engine rewrite initially dropped it.)
 func (g *Game) insertQuestion(ctx context.Context, playerID int, qt string,
-	mediaID, userID int, optionIDs, answerIDs []int) (Question, error) {
+	mediaID, userID int, optionIDs, answerIDs []int, matchID int) (Question, error) {
 	g.rand().Shuffle(len(optionIDs), func(i, j int) {
 		optionIDs[i], optionIDs[j] = optionIDs[j], optionIDs[i]
 	})
@@ -615,10 +629,10 @@ func (g *Game) insertQuestion(ctx context.Context, playerID int, qt string,
 	}
 	res, err := g.DB.ExecContext(ctx, `
 		INSERT INTO rounds (player_id, question_type, media_id, user_id, options,
-		                    answer_ids, attempts, created_at)
-		VALUES (?, ?, NULLIF(?,0), NULLIF(?,0), ?, ?, 0, ?)`,
+		                    answer_ids, attempts, created_at, match_id)
+		VALUES (?, ?, NULLIF(?,0), NULLIF(?,0), ?, ?, 0, ?, NULLIF(?,0))`,
 		playerID, qt, mediaID, userID, string(optsJSON), string(ansJSON),
-		g.now().Format(time.RFC3339Nano))
+		g.now().Format(time.RFC3339Nano), matchID)
 	if err != nil {
 		return Question{}, err
 	}
@@ -824,6 +838,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 		}
 		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, true, points, streak)
 		if !isBonus {
+			_ = g.endMatchForRound(ctx, roundID)
 			anchor := 0
 			if qt == QWhoWatched {
 				anchor = guessID // the correct pick names the bonus anchor
@@ -850,6 +865,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 		}
 		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, false, 0, 0)
 		if !isBonus {
+			_ = g.endMatchForRound(ctx, roundID)
 			reveal.Bonus = g.offerBonus(ctx, roundID, playerID, qt, mediaID, 0)
 		}
 		return GuessResult{Final: true, Bonus: isBonus, Reveal: reveal}, nil
@@ -1038,7 +1054,8 @@ func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerI
 			FROM users WHERE id = ?`, anchorUser).Scan(&name)
 		prompt = "Bonus — what else has " + name + " watched?"
 	}
-	q, err := g.insertQuestion(ctx, playerID, QBonusOtherTitle, 0, anchorUser, ids, candidates[:1])
+	q, err := g.insertQuestion(ctx, playerID, QBonusOtherTitle, 0, anchorUser, ids,
+		candidates[:1], g.matchOfRound(ctx, mainRoundID))
 	if err != nil {
 		return nil
 	}
@@ -1075,7 +1092,8 @@ func (g *Game) buildBonusRequested(ctx context.Context, mainRoundID, playerID, m
 	if len(ids) < 2 {
 		return nil
 	}
-	q, err := g.insertQuestion(ctx, playerID, QBonusRequested, mediaID, 0, ids, []int{requester})
+	q, err := g.insertQuestion(ctx, playerID, QBonusRequested, mediaID, 0, ids,
+		[]int{requester}, g.matchOfRound(ctx, mainRoundID))
 	if err != nil {
 		return nil
 	}

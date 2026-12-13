@@ -56,7 +56,9 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
 		return
 	}
-	q, err := a.Game.NewQuestion(r.Context(), sess.UserID)
+	// DealQuestion decides between a question, the end-of-match recap, or
+	// a first-ever deal (which starts the first match).
+	q, recap, err := a.Game.DealQuestion(r.Context(), sess.UserID)
 	if err != nil {
 		if errors.Is(err, game.ErrNoRounds) || errors.Is(err, game.ErrTooFewOptions) {
 			a.Log.Debug("no rounds available", "user", sess.UserID, "error", err)
@@ -65,6 +67,10 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 		}
 		a.Log.Error("new question", "error", err, "user", sess.UserID)
 		http.Error(w, "could not start a round", http.StatusInternalServerError)
+		return
+	}
+	if recap != nil {
+		a.renderFragment(w, "recap.html", recap)
 		return
 	}
 	a.Log.Debug("question created",
@@ -79,6 +85,27 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.renderFragment(w, "round-players.html", view)
+}
+
+// handleMatchStart is the recap's "Play again": start a fresh match and
+// deal its first question immediately (one click, no recap in between).
+func (a *App) handleMatchStart(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	if f, err := a.loadFlags(sess); err == nil && a.blockedForOptOut(w, r, f) {
+		return
+	}
+	if !a.roundLimiter.allow(sess.UserID) {
+		a.Log.Warn("rate limited: match start", "user", sess.UserID)
+		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
+		return
+	}
+	if _, err := a.Game.StartMatch(r.Context(), sess.UserID); err != nil {
+		a.Log.Error("start match", "error", err, "user", sess.UserID)
+		http.Error(w, "could not start a match", http.StatusInternalServerError)
+		return
+	}
+	// Delegate to the normal round path for dealing + rendering.
+	a.handleRound(w, r)
 }
 
 // roundView is the client-safe projection of a question. It deliberately has
