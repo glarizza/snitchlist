@@ -522,3 +522,23 @@ func TestNoRoundsOnEmptyPool(t *testing.T) {
 }
 
 var _ = time.Now
+
+// access_approved is the LOGIN parking gate (M6, default off) — it must
+// never shrink the guessable pool. A world of unapproved users still plays
+// (live-DB incident, 2026-12-12: every user was access_approved=0 after
+// the sync re-insert, and the engine reported "no eligible rounds").
+func TestUnapprovedUsersRemainInPool(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	if _, err := db.Exec(`UPDATE users SET access_approved = 0`); err != nil {
+		t.Fatal(err)
+	}
+	g := newGame(t, db)
+	q, err := g.NewQuestion(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("NewQuestion with unapproved users: %v", err)
+	}
+	if len(q.Options) < 2 {
+		t.Errorf("options = %d, want a full set", len(q.Options))
+	}
+}

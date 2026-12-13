@@ -170,11 +170,13 @@ func optionKind(qt string) string {
 // ---------------------------------------------------------------- pool ----
 
 // activeUsers returns ids of users who can appear as options or answers:
-// not deleted, not opted out, access approved. (Facts are also pruned on
-// opt-out; this is the belt-and-braces filter.)
+// not deleted, not opted out. access_approved is the LOGIN parking gate
+// (M6, default off) and must NOT shrink the guessable pool — an unapproved
+// user appearing as a decoy carries the same visibility as any synced user
+// (live incident, 2026-12-12).
 func (g *Game) activeUsers(ctx context.Context) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx,
-		`SELECT id FROM users WHERE deleted = 0 AND opted_out = 0 AND access_approved != 0
+		`SELECT id FROM users WHERE deleted = 0 AND opted_out = 0
 		 ORDER BY id`)
 	if err != nil {
 		return nil, err
