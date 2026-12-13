@@ -27,6 +27,28 @@
       <p class="muted">Last Seerr sync: {{if .LastSync}}{{.LastSync}}{{else}}never{{end}}
         {{if .LastErr}}· <span class="warn">last error: {{.LastErr}}</span>{{end}}<br>
         Last watch sync: {{if .LastWatch}}{{.LastWatch}}{{else}}never{{end}}</p>
+    </div>
+    <div class="card">
+      <h2>Question history reset</h2>
+      <p class="muted">For fresh playtests: forgets which questions were
+        asked and shown. Keeps users (and their custom names), media,
+        requests, and watch facts.</p>
+      <form method="post" onsubmit="return confirm('Reset your question history? Scores and match history are cleared.');"
+            style="display:inline">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="action" value="reset_history">
+        <input type="hidden" name="scope" value="me">
+        <button class="btn" type="submit">Reset MY history</button>
+      </form>
+      <form method="post" onsubmit="return confirm('Reset ALL question history? Users and names are kept.');"
+            style="display:inline">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="action" value="reset_history">
+        <input type="hidden" name="scope" value="all">
+        <button class="btn" type="submit">Reset ALL history</button>
+      </form>
+    </div>
+    <div class="card">
       <form method="post">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <input type="hidden" name="action" value="sync">

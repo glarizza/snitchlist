@@ -471,3 +471,93 @@ func TestMatchesFollowPrivacy(t *testing.T) {
 		t.Error("DeleteMyData did not remove matches")
 	}
 }
+
+// ResetGameHistory clears question history (rounds + matches) for one user
+// or everyone, keeps users/names/media/requests/facts, and audits.
+func TestResetGameHistory(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	newUser(t, db, 1, "Alice")
+	newUser(t, db, 2, "Bob")
+	// Custom names must survive the reset.
+	if _, err := db.Exec(`UPDATE users SET display_name_override = 'Ali' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	m := seedMedia(t, db, 11, "Reset Movie")
+	for u := 1; u <= 2; u++ {
+		res, err := db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (?, '2026-12-12T00:00:00Z')`, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matchID, _ := res.LastInsertId()
+		seedRound(t, db, 10*u, u, m, 3-u, u)
+		if _, err := db.Exec(`UPDATE rounds SET match_id = ? WHERE id = ?`, matchID, 10*u); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, u, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := &Service{DB: db}
+
+	// Per-user reset: only Alice's history goes.
+	if err := s.ResetGameHistory(ctx, 1, 1, "test"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	db.QueryRow(`SELECT COUNT(*) FROM rounds WHERE player_id = 1`).Scan(&n)
+	if n != 0 {
+		t.Error("user 1 rounds survived reset")
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM matches WHERE player_id = 1`).Scan(&n)
+	if n != 0 {
+		t.Error("user 1 matches survived reset")
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM rounds WHERE player_id = 2`).Scan(&n)
+	if n != 1 {
+		t.Error("user 2 rounds were removed by a per-user reset")
+	}
+	var name string
+	db.QueryRow(`SELECT display_name_override FROM users WHERE id = 1`).Scan(&name)
+	if name != "Ali" {
+		t.Errorf("display name override lost: %q", name)
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM user_watched`).Scan(&n)
+	if n != 2 {
+		t.Error("watch facts were removed by a history reset")
+	}
+	var action, target string
+	db.QueryRow(`SELECT action, target FROM audit_log WHERE action = 'reset_history' ORDER BY id DESC LIMIT 1`).
+		Scan(&action, &target)
+	if action != "reset_history" || target != "1" {
+		t.Errorf("audit = %q/%q", action, target)
+	}
+
+	// Whole-DB reset: everything's history goes, nobody else does.
+	if err := s.ResetGameHistory(ctx, 1, 0, "test"); err != nil {
+		t.Fatal(err)
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM rounds`).Scan(&n)
+	if n != 0 {
+		t.Error("rounds survived full reset")
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM matches`).Scan(&n)
+	if n != 0 {
+		t.Error("matches survived full reset")
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	if n != 2 {
+		t.Error("users survived?? no wait — users must SURVIVE")
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM user_watched`).Scan(&n)
+	if n != 2 {
+		t.Error("watch facts were removed by full reset")
+	}
+	db.QueryRow(`SELECT target FROM audit_log WHERE action = 'reset_history' ORDER BY id DESC LIMIT 1`).Scan(&target)
+	if target != "all" {
+		t.Errorf("audit target = %q, want all", target)
+	}
+}

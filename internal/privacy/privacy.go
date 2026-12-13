@@ -434,6 +434,51 @@ func (s *Service) DeleteMyData(ctx context.Context, userID int, detail string) e
 	return tx.Commit()
 }
 
+// ResetGameHistory clears question history — rounds and matches — so the
+// game forgets what it asked and what it has shown each player (fresh
+// playtests stop being restricted by coverage). Everything else survives:
+// users (with their display-name overrides), media, requests, and the watch
+// facts, which are the WORLD the questions are drawn from, not play history.
+// userID = 0 resets everyone. Audited like every other destructive action.
+func (s *Service) ResetGameHistory(ctx context.Context, actorID int, userID int, detail string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if userID != 0 {
+		if err := userExists(ctx, tx, userID); err != nil {
+			return err
+		}
+	}
+	// Rounds first: they reference matches (match_id FK).
+	if userID != 0 {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM rounds WHERE player_id = ?`, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM matches WHERE player_id = ?`, userID); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM rounds`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM matches`); err != nil {
+			return err
+		}
+	}
+	target := "all"
+	if userID != 0 {
+		target = fmt.Sprint(userID)
+	}
+	if err := s.audit(ctx, tx, actorID, "reset_history", target, detail); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // AckNotice records the first-login privacy notice being acknowledged.
 func (s *Service) AckNotice(ctx context.Context, userID int) error {
 	tx, err := s.DB.BeginTx(ctx, nil)

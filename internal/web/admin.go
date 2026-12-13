@@ -146,6 +146,21 @@ func (a *App) handleAdminPost(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "rename failed", http.StatusInternalServerError)
 			return
 		}
+	case "reset_history":
+		scope := r.PostFormValue("scope")
+		if scope != "me" && scope != "all" {
+			http.Error(w, "bad scope", http.StatusBadRequest)
+			return
+		}
+		target := sess.UserID
+		if scope == "all" {
+			target = 0
+		}
+		if err := a.Privacy.ResetGameHistory(r.Context(), sess.UserID, target, "admin screen"); err != nil {
+			a.Log.Error("admin reset history", "error", err)
+			http.Error(w, "reset failed", http.StatusInternalServerError)
+			return
+		}
 	case "promote_admin", "demote_admin":
 		target, terr := strconv.Atoi(r.PostFormValue("user_id"))
 		err = terr
