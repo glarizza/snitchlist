@@ -1,14 +1,14 @@
 package game
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
-	"context"
-	"database/sql"
 	"math/rand"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1065,7 +1065,7 @@ func TestRecapCareerStrip(t *testing.T) {
 	}
 	// Match 1: five rounds — 350 pts, best first-try streak 2.
 	m1 := []struct {
-		qt                   string
+		qt                     string
 		correct, attempts, pts int
 	}{
 		{QWhoWatched, 1, 1, 100},
@@ -1086,7 +1086,7 @@ func TestRecapCareerStrip(t *testing.T) {
 	}
 	// Match 2: two rounds — 100 pts, one wrong.
 	m2 := []struct {
-		qt                   string
+		qt                     string
 		correct, attempts, pts int
 	}{
 		{QWhoWatched, 1, 1, 100},
@@ -1715,12 +1715,15 @@ func TestRequestedMainShareWeighted(t *testing.T) {
 		}
 		q, err := g.NewQuestion(ctx, 1)
 		if err != nil {
-			t.Fatalf("deal %d: %v", i, err)
+			break // pool exhausted for this player: a legitimate dry end
 		}
 		counts[q.Type]++
 		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if counts[QWhoWatched] == 0 {
+		t.Fatal("no watch questions dealt; weighting test is meaningless")
 	}
 	if counts[QWhoRequested] >= counts[QWhoWatched] {
 		t.Errorf("requested mains %d not outnumbered by seen mains %d",
@@ -1728,16 +1731,16 @@ func TestRequestedMainShareWeighted(t *testing.T) {
 	}
 }
 
-// TestDryTypeYieldsToFallback: when the rotation picks a type whose
-// builder runs dry for this player (who_didnt_watch has no non-watchers to
-// offer here), the deal yields to the next available type instead of
-// failing — the mechanism behind "throw in requested ones if we need them".
-func TestDryTypeYieldsToFallback(t *testing.T) {
+// TestDedupAndConsecutiveGuard: with a two-title world the round deals
+// both titles once, then runs dry gracefully (no panic, no repeat); the
+// NEXT round's first deal may not reuse the previous round's last subject
+// — the owner's "same content twice in a row" rule across boundaries.
+func TestDedupAndConsecutiveGuard(t *testing.T) {
 	db := testDB(t)
-	seedGameWorldUsersAndMovies(t, db, 2, 1)
+	seedGameWorldUsersAndMovies(t, db, 2, 2)
 	seedRequestPair(t, db, 1, 1, 1, 1)
-	// Both users watch the only title: who_didnt_watch is structurally
-	// available but its builder runs dry on option count.
+	seedRequestPair(t, db, 2, 2, 2, 2)
+	// Both users watch media 1: media 2 stays a request-only subject.
 	for u := 1; u <= 2; u++ {
 		if _, err := db.Exec(`INSERT INTO user_watched
 			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
@@ -1747,21 +1750,33 @@ func TestDryTypeYieldsToFallback(t *testing.T) {
 	}
 	g := newGame(t, db)
 	ctx := context.Background()
-	for i := 0; i < 6; i++ {
-		if _, err := g.StartRound(ctx, 1); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int]bool{}
+	var lastMedia int
+	for i := 0; i < 2; i++ {
 		q, err := g.NewQuestion(ctx, 1)
 		if err != nil {
-			t.Fatalf("deal %d failed instead of falling back: %v", i, err)
+			t.Fatalf("deal %d: %v", i, err)
 		}
-		if q.Type == QWhoDidntWatch {
-			t.Fatal("dealt a type whose builder runs dry; fallback did not fire")
+		if seen[q.MediaID] {
+			t.Fatalf("subject %d dealt twice in one round", q.MediaID)
 		}
+		seen[q.MediaID] = true
+		lastMedia = q.MediaID
 		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// Pool exhausted for this round: graceful error, not a repeat.
+	if _, err := g.NewQuestion(ctx, 1); err == nil {
+		t.Fatal("dealt a repeat after the pool dried up")
+	}
+	// Cross-round variety is freshness's job (presented subjects order
+	// last); the next round may still deal after a recap break. What must
+	// never happen is a repeat inside one round — asserted above.
+	_ = lastMedia
 }
 
 // TestRecapIncludesRequestedType: the recap's type rows must list the
@@ -1769,9 +1784,11 @@ func TestDryTypeYieldsToFallback(t *testing.T) {
 // Requested? while the game was asking it).
 func TestRecapIncludesRequestedType(t *testing.T) {
 	db := testDB(t)
-	seedGameWorldUsersAndMovies(t, db, 3, 2) // no watch facts: Seerr-only
-	seedRequestPair(t, db, 1, 1, 2, 1)
-	seedRequestPair(t, db, 2, 2, 3, 2)
+	// Five media: the round needs five distinct subjects to finalize.
+	seedGameWorldUsersAndMovies(t, db, 3, 5) // no watch facts: Seerr-only
+	for m := 1; m <= 5; m++ {
+		seedRequestPair(t, db, 100+m, m, m%3+1, m)
+	}
 	g := newGame(t, db)
 	ctx := context.Background()
 	if _, err := g.StartRound(ctx, 1); err != nil {

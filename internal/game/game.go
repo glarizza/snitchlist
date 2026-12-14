@@ -8,12 +8,12 @@ package game
 
 import (
 	"context"
-	"sort"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -375,7 +375,7 @@ func (g *Game) eligibleTitles(ctx context.Context, playerID, roundID int) ([]int
 		  AND m.id NOT IN (SELECT q2.media_id FROM questions q2
 		                   WHERE q2.player_id = ? AND q2.round_id = ?
 		                     AND q2.media_id IS NOT NULL)
-		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID, playerID, roundID)
+		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID, roundID, playerID)
 	if err != nil {
 		return nil, err
 	}
@@ -539,16 +539,6 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 	// of historical counts. A count-based penalty loses to a veteran
 	// world's hundreds of answered watch rows (playtest: "I'm ONLY seeing
 	// Who requested this"), so the gate is a probability, not a count.
-	if g.structureAvailable(ctx, QWhoWatched) {
-		kept := available[:0]
-		for _, qt := range available {
-			if qt == QWhoRequested && g.rand().Intn(requestedMainEvery) != 0 {
-				continue // spice, not the meal
-			}
-			kept = append(kept, qt)
-		}
-		available = kept
-	}
 	weighted := make(map[string]int, len(available))
 	for _, qt := range available {
 		weighted[qt] = counts[qt]
@@ -579,13 +569,34 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 	})
 	order = append(order, rest...)
 
-	for _, qt := range order {
-		q, err := g.buildMain(ctx, qt, playerID, roundID)
-		if err == nil {
-			return q, nil
+	// Mix weighting (owner policy 20261214): with watch material present,
+	// requested mains are rare spice — roughly one deal in N, independent
+	// of historical counts. The skip is a PASS ORDER, not a pre-filter:
+	// requested is walked last when alternatives exist, and still gets
+	// its own pass when they all run dry (starvation guard, playtest).
+	skipRequested := g.structureAvailable(ctx, QWhoWatched) &&
+		g.rand().Intn(requestedMainEvery) != 0
+	passes := [][]string{order}
+	if skipRequested {
+		noReq, onlyReq := []string{}, []string{}
+		for _, qt := range order {
+			if qt == QWhoRequested {
+				onlyReq = append(onlyReq, qt)
+			} else {
+				noReq = append(noReq, qt)
+			}
 		}
-		if !errors.Is(err, ErrNoRounds) && !errors.Is(err, ErrTooFewOptions) {
-			return Question{}, err
+		passes = [][]string{noReq, onlyReq}
+	}
+	for _, pass := range passes {
+		for _, qt := range pass {
+			q, err := g.buildMain(ctx, qt, playerID, roundID)
+			if err == nil {
+				return q, nil
+			}
+			if !errors.Is(err, ErrNoRounds) && !errors.Is(err, ErrTooFewOptions) {
+				return Question{}, err
+			}
 		}
 	}
 	return Question{}, ErrNoRounds
@@ -696,7 +707,7 @@ func (g *Game) requestedTitles(ctx context.Context, playerID, roundID int) ([]in
 		  AND m.id NOT IN (SELECT q2.media_id FROM questions q2
 		                   WHERE q2.player_id = ? AND q2.round_id = ?
 		                     AND q2.media_id IS NOT NULL)
-		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID, playerID, roundID)
+		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID, roundID, playerID)
 	if err != nil {
 		return nil, err
 	}
@@ -855,7 +866,7 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID, roundID int) (Q
 		GROUP BY uw.media_id
 		HAVING count(DISTINCT uw.user_id) >= %d
 		ORDER BY (`+presentedSubquery+`) ASC, RANDOM() LIMIT 1`,
-		minInversionViewers), playerID, playerID, roundID).Scan(&mediaID)
+		minInversionViewers), playerID, roundID, playerID).Scan(&mediaID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Question{}, ErrNoRounds
 	}
@@ -1803,6 +1814,7 @@ func (g *Game) HintState(ctx context.Context, roundID, playerID int) (fifty, fin
 	}
 	return f == 1, fp == 1, err
 }
+
 // RoundOptions loads the display options for a round (no answer marking).
 func (g *Game) RoundOptions(ctx context.Context, roundID int) []Option {
 	var qt, optsJSON string

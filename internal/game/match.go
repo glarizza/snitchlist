@@ -57,6 +57,30 @@ func (g *Game) DealQuestion(ctx context.Context, playerID int) (Question, *Recap
 		return q, nil, nil
 	}
 	if !errors.Is(err, ErrRoundComplete) {
+		// Thin material: the pool dried up mid-round. Close the round
+		// honestly and recap what was played rather than serving a dead
+		// end (playtest: a 5-question round over 3 titles).
+		if errors.Is(err, ErrNoRounds) {
+			rid, ok, oerr := g.openRoundID(ctx, playerID)
+			if oerr == nil && ok {
+				var answered int
+				qerr := g.DB.QueryRowContext(ctx, `
+					SELECT COUNT(*) FROM questions
+					WHERE round_id = ? AND player_id = ?
+					  AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+					rid, playerID).Scan(&answered)
+				if qerr == nil && answered > 0 {
+					_, uerr := g.DB.ExecContext(ctx,
+						`UPDATE rounds SET ended_at = ? WHERE id = ? AND ended_at IS NULL`,
+						g.now().Format(time.RFC3339Nano), rid)
+					if uerr == nil {
+						if r, rerr := g.RoundRecap(ctx, playerID); rerr == nil {
+							return Question{}, &r, nil
+						}
+					}
+				}
+			}
+		}
 		return Question{}, nil, err
 	}
 	var matches int
@@ -165,7 +189,7 @@ func (g *Game) endRoundForQuestion(ctx context.Context, questionID int) error {
 // Slug is the display class hook (chip color); Label is the owner-approved
 // display name from the content registry.
 type RecapTypeRow struct {
-	Type, Slug, Label       string
+	Type, Slug, Label        string
 	RoundCorrect, RoundTotal int
 	AllCorrect, AllTotal     int
 	RoundPct, AllPct         int
@@ -197,16 +221,16 @@ type RecapPeer struct {
 
 // Recap is everything the end-of-match screen shows.
 type Recap struct {
-	MatchID, Target         int
-	RoundNumber             int // this match's ordinal for the player
-	Points, Correct, Total  int
-	FirstTry, BestStreak    int
-	Hints                   int
-	Types                   []RecapTypeRow
-	Career                  Career
-	Worst                   string // all-time toughest type label, "" if none
-	Peer                    *RecapPeer
-	Fact                    string
+	MatchID, Target        int
+	RoundNumber            int // this match's ordinal for the player
+	Points, Correct, Total int
+	FirstTry, BestStreak   int
+	Hints                  int
+	Types                  []RecapTypeRow
+	Career                 Career
+	Worst                  string // all-time toughest type label, "" if none
+	Peer                   *RecapPeer
+	Fact                   string
 }
 
 var recapTypeOrder = []string{QWhoWatched, QWhoDidntWatch, QWhichWatched, QWhoRequested}

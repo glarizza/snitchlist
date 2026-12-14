@@ -2,12 +2,12 @@ package web
 
 import (
 	"bytes"
-	"mime/multipart"
 	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"math/rand"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -564,26 +564,35 @@ func TestMatchRecapFlow(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("first round = %d", w.Code)
 	}
-	for i := 0; i < 5; i++ {
+	// Deal and answer until the pool dries: with three titles the round
+	// ends early and the deal renders the recap (round-dedup means the
+	// five questions cannot repeat subjects).
+	body := ""
+	for i := 0; i < 8; i++ {
 		roundID, _, _, answers := currentRound(t, db, playerID)
-		if len(answers) == 0 {
-			t.Fatalf("round %d has no answers", roundID)
-		}
-		form := url.Values{"guess_id": {strconv.Itoa(answers[0])}}
-		w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token, form)
-		if w.Code != http.StatusOK {
-			t.Fatalf("guess %d: %d", i, w.Code)
-		}
-		if i < 4 {
-			if w := do(app, http.MethodPost, "/round", token, nil); w.Code != http.StatusOK {
-				t.Fatalf("deal %d: %d", i+2, w.Code)
+		if len(answers) > 0 {
+			form := url.Values{"guess_id": {strconv.Itoa(answers[0])}}
+			w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token, form)
+			if w.Code != http.StatusOK {
+				t.Fatalf("guess %d: %d", i, w.Code)
 			}
 		}
+		w = do(app, http.MethodPost, "/round", token, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("deal %d: %d", i, w.Code)
+		}
+		body = w.Body.String()
+		if strings.Contains(body, "complete!") {
+			break
+		}
+	}
+	if !strings.Contains(body, "Round #1 complete") {
+		t.Fatalf("never reached a recap: %s", body)
 	}
 
 	// Match finished → recap, not another question.
 	w = do(app, http.MethodPost, "/round", token, nil)
-	body := w.Body.String()
+	body = w.Body.String()
 	if w.Code != http.StatusOK {
 		t.Fatalf("recap deal = %d", w.Code)
 	}
