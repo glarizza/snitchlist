@@ -82,6 +82,10 @@ The important ones:
   answers, not a diary.
 - Admins can reset question history (for fresh playtests) without losing
   users, custom display names, or watch facts.
+- Logs carry forensic context — client IP, user agent, request id — so an
+  incident can be reconstructed; container logs are rotation-capped (10m × 3
+  files). Player IPs therefore appear in logs: a house-internal trade-off
+  owners should understand before exposing the app beyond their network.
 
 ## Admin
 

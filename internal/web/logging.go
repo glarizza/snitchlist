@@ -1,22 +1,82 @@
 package web
 
 import (
-	"log/slog"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net"
 	"net/http"
 	"time"
 )
 
-// logging returns a request-logging middleware (design doc §9 middleware
-// list: slog JSON).
-func logging(log *slog.Logger, next http.Handler) http.Handler {
+// Forensic request logging (spec ai-specs/20261214-forensic-logging-and-
+// auth-hardening.md). One JSON line per request carrying enough identity to
+// reconstruct a request after the fact: proxy-derived IP, the true TCP peer
+// (never spoofable, so header forgery is visible), user agent, session user
+// when known, and a request id echoed in X-Request-Id so other log lines and
+// audit rows can be tied back to it.
+//
+// The query string is logged truncated; no secret may ever be placed in a
+// query param (code comment is the guardrail, tests pin the truncation).
+const maxQueryLogged = 200
+
+type requestTrace struct{ UserID int }
+
+func logging(a *App, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		id := requestID()
+		w.Header().Set("X-Request-Id", id)
+		trace := &requestTrace{}
+		ctx := context.WithValue(r.Context(), ctxTrace, trace)
+		ctx = context.WithValue(ctx, ctxReqID, id)
+		r = r.WithContext(ctx)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		log.Info("http",
-			"method", r.Method, "path", r.URL.Path,
-			"status", rec.status, "dur_ms", time.Since(start).Milliseconds())
+		peer, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			peer = r.RemoteAddr
+		}
+		args := []any{
+			"method", r.Method,
+			"path", r.URL.Path,
+			"query", truncate(r.URL.RawQuery, maxQueryLogged),
+			"status", rec.status,
+			"dur_ms", time.Since(start).Milliseconds(),
+			"ip", clientIP(r, a.TrustProxyHeaders),
+			"ip_peer", peer,
+			"ua", truncate(r.UserAgent(), 200),
+			"req_id", id,
+		}
+		if trace.UserID != 0 {
+			args = append(args, "user", trace.UserID)
+		}
+		a.Log.Info("http", args...)
 	})
+}
+
+// requestID is a short random correlation id (8 hex chars).
+func requestID() string {
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return "00000000" // never happens; crypto/rand only errors on broken OS
+	}
+	return hex.EncodeToString(b)
+}
+
+// truncate caps a logged string so a hostile or accidental long header
+// cannot bloat the log.
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// reqIDFromContext returns the request id set by the logging middleware.
+func reqIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(ctxReqID).(string)
+	return id
 }
 
 type statusRecorder struct {

@@ -3,9 +3,14 @@ package web
 import (
 	"strings"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
@@ -145,11 +150,11 @@ func (a *App) Routes() http.Handler {
 	// Middleware order (outermost first): logging → security headers →
 	// https enforcement → global IP limit → session/CSRF → panic recovery →
 	// routes.
-	var handler http.Handler = withSession(a.DB, a.Sessions, recoverer(a.Log, mux))
+	var handler http.Handler = a.withSession(recoverer(a.Log, mux))
 	if a.GlobalLimiter != nil {
 		handler = a.limitIP(a.GlobalLimiter, handler.ServeHTTP)
 	}
-	return logging(a.Log,
+	return logging(a,
 		securityHeaders(
 			httpsRedirect(a.AppURL, handler)))
 }
@@ -161,7 +166,8 @@ func recoverer(log *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if err := recover(); err != nil {
-				log.Error("panic recovered", "error", err, "path", r.URL.Path)
+				log.Error("panic recovered", "error", err, "path", r.URL.Path,
+					"req_id", reqIDFromContext(r.Context()))
 				http.Error(w, "internal error", http.StatusInternalServerError)
 			}
 		}()
@@ -192,6 +198,10 @@ func (a *App) handlePlexStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.pinCreatedAt.Store(pin.ID, time.Now())
+	// Pin binding (spec ai-specs/20261214-forensic-logging-and-auth-hardening.md
+	// §approach 4): the browser that starts the flow proves it at the
+	// callback, closing the pin-race session hijack.
+	http.SetCookie(w, a.pinCookie(pin.ID))
 	http.Redirect(w, r, plexauth.AuthURL(a.clientID, a.AppURL, pin), http.StatusFound)
 }
 
@@ -203,9 +213,18 @@ func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing pin", http.StatusBadRequest)
 		return
 	}
+	// The callback must come from the browser that started this pin, or an
+	// attacker polling a guessed pin id would collect the victim's session.
+	if c, cerr := r.Cookie(pinCookieName); cerr != nil ||
+		subtle.ConstantTimeCompare([]byte(c.Value), []byte(a.pinToken(pinID))) != 1 {
+		a.securityEvent(r, "pin_mismatch", "callback without matching start cookie")
+		a.renderError(w, r, "That login link expired. Try signing in again.")
+		return
+	}
 	if created, ok := a.pinCreatedAt.Load(pinID); ok {
 		if time.Since(created.(time.Time)) > pinTimeout {
 			a.pinCreatedAt.Delete(pinID)
+			a.securityEvent(r, "pin_expired", "callback after pin timeout")
 			a.renderError(w, r, "That login link expired. Try signing in again.")
 			return
 		}
@@ -224,6 +243,7 @@ func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	case plexauth.PinExpired:
 		a.pinCreatedAt.Delete(pinID)
+		a.securityEvent(r, "pin_expired", "plex reports pin expired")
 		a.renderError(w, r, "That login link expired. Try signing in again.")
 		return
 	}
@@ -243,12 +263,14 @@ func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if userID == 0 {
-		// Rejected login (D20 gate 1): no session, audited, logged.
-		a.Log.Warn("login rejected: plex account not in seerr users",
-			"plex_id", plexUser.ID)
+		// Rejected login (D20 gate 1): no session, audited, logged — with
+		// the source address so unknown-account probes are traceable.
+		a.securityEvent(r, "login_rejected", "plex account not in seerr users")
 		if a.Privacy != nil {
 			_ = a.Privacy.AuditEvent(r.Context(), 0, "login_rejected",
-				strconv.FormatInt(plexUser.ID, 10), "unknown plex account")
+				strconv.FormatInt(plexUser.ID, 10),
+				fmt.Sprintf("unknown plex account ip=%s ua=%s",
+					clientIP(r, a.TrustProxyHeaders), truncate(r.UserAgent(), 80)))
 		}
 		a.render(w, r, "rejected.html", nil)
 		return
@@ -257,7 +279,7 @@ func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
 		var approved int
 		if err := a.DB.QueryRowContext(r.Context(),
 			`SELECT access_approved FROM users WHERE id = ?`, userID).Scan(&approved); err == nil && approved != 1 {
-			a.Log.Info("login parked: approval required", "user", userID)
+			a.securityEvent(r, "login_parked", "approval required")
 			if a.Privacy != nil {
 				_ = a.Privacy.AuditEvent(r.Context(), userID, "login_blocked",
 					strconv.Itoa(userID), "approval required")
@@ -293,6 +315,31 @@ func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, clearedSessionCookie(a.AppURL))
 	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// pinCookieName is the short-lived cookie binding a Plex PIN to the browser
+// that started the login (spec ai-specs/20261214-forensic-logging-and-auth-
+// hardening.md §approach 4).
+const pinCookieName = "snitchlist_pin"
+
+// pinToken is the HMAC binding-cookie value for a pin id; the key derives
+// from the stable Plex client id, so tokens die with the installation.
+func (a *App) pinToken(pinID int64) string {
+	mac := hmac.New(sha256.New, []byte("snitchlist-pin:"+a.clientID))
+	mac.Write(strconv.AppendInt(nil, pinID, 10))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (a *App) pinCookie(pinID int64) *http.Cookie {
+	return &http.Cookie{
+		Name:     pinCookieName,
+		Value:    a.pinToken(pinID),
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   strings.HasPrefix(a.AppURL, "https://"),
+		MaxAge:   int((6 * pinTimeout).Seconds()),
+	}
 }
 
 // roundUser maps a Plex ID to an active Seerr user ID; 0 means no match.

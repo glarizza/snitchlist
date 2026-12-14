@@ -1,9 +1,34 @@
 package web
 
 import (
+	"net"
 	"net/http"
 	"strings"
 )
+
+// securityEvent logs a security-relevant rejection with the forensic context
+// the logging middleware carries in its request context (spec 20261214:
+// every rejection must be traceable to an IP, a user agent, and a request).
+func (a *App) securityEvent(r *http.Request, event, detail string) {
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		peer = r.RemoteAddr
+	}
+	user := 0
+	if tr, ok := r.Context().Value(ctxTrace).(*requestTrace); ok {
+		user = tr.UserID
+	}
+	a.Log.Warn("security",
+		"event", event,
+		"detail", detail,
+		"method", r.Method,
+		"path", r.URL.Path,
+		"ip", clientIP(r, a.TrustProxyHeaders),
+		"ip_peer", peer,
+		"ua", truncate(r.UserAgent(), 200),
+		"user", user,
+		"req_id", reqIDFromContext(r.Context()))
+}
 
 // securityHeaders sets baseline hardening headers on every response.
 func securityHeaders(next http.Handler) http.Handler {

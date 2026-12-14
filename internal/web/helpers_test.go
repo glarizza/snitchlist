@@ -2,11 +2,20 @@ package web
 
 import (
 	"database/sql"
+	"net/http"
 	"path/filepath"
 	"testing"
 
 	"github.com/glarizza/snitchlist/internal/store"
 )
+
+// withPinCookie attaches a valid pin-binding cookie so callback tests
+// exercise the bound flow (spec ai-specs/20261214-forensic-logging-and-auth-
+// hardening.md §approach 4).
+func withPinCookie(req *http.Request, app *App, pin int64) *http.Request {
+	req.AddCookie(&http.Cookie{Name: pinCookieName, Value: app.pinToken(pin)})
+	return req
+}
 
 // insertUser adds a minimal user row so FK references resolve in tests.
 func insertUser(t *testing.T, db *sql.DB, id int, name string) {

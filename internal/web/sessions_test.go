@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -112,7 +114,11 @@ func TestCSRFMiddleware(t *testing.T) {
 		called = true
 		w.WriteHeader(http.StatusOK)
 	})
-	handler := withSession(db, s, inner)
+	app, err := NewApp(db, nil, "http://localhost:8080", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.withSession(inner)
 
 	// No session cookie → no session in context, POST allowed through to
 	// inner handler? No: anonymous POSTs are allowed (PIN start), but

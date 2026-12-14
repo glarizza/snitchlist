@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"database/sql"
 	"net"
 	"net/http"
 	"strings"
@@ -12,13 +11,17 @@ import (
 
 type ctxKey int
 
-const ctxSession ctxKey = iota
+const (
+	ctxSession ctxKey = iota
+	ctxTrace            // *requestTrace, forensic per-request fields
+	ctxReqID            // request correlation id
+)
 
 // withSession resolves the session cookie (sliding expiry), injects the
 // session into the request context, and enforces CSRF on unsafe methods
 // when a session exists. Anonymous requests pass through untouched —
 // there is no session to protect yet (e.g. /auth/plex/start).
-func withSession(db *sql.DB, s *Sessions, next http.Handler) http.Handler {
+func (a *App) withSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := ""
 		for _, name := range []string{hostSessionCookie, plainSessionCookie} {
@@ -27,8 +30,11 @@ func withSession(db *sql.DB, s *Sessions, next http.Handler) http.Handler {
 				break
 			}
 		}
-		if sess, err := s.Lookup(r.Context(), token); err == nil {
+		if sess, err := a.Sessions.Lookup(r.Context(), token); err == nil {
 			r = r.WithContext(context.WithValue(r.Context(), ctxSession, sess))
+			if tr, ok := r.Context().Value(ctxTrace).(*requestTrace); ok {
+				tr.UserID = sess.UserID // forensic log: who made this request
+			}
 			switch r.Method {
 			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 				token := r.Header.Get("X-CSRF-Token")
@@ -38,6 +44,7 @@ func withSession(db *sql.DB, s *Sessions, next http.Handler) http.Handler {
 					token = r.PostFormValue("_csrf")
 				}
 				if token != sess.CSRFToken {
+					a.securityEvent(r, "csrf_rejected", "missing or invalid CSRF token")
 					http.Error(w, "CSRF token missing or invalid", http.StatusForbidden)
 					return
 				}
@@ -92,6 +99,7 @@ func (a *App) limitIP(l *IPLimiter, next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
+		a.securityEvent(r, "rate_limited", "per-IP limiter window exceeded")
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 	}
 }

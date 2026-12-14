@@ -18,6 +18,12 @@ services:
       # with: docker run --rm -v snitchlist_snitchlist-data:/data alpine ls /data
       - snitchlist-data:/data
     restart: unless-stopped
+    logging:
+      # Forensic retention cap (spec ai-specs/20261214-forensic-logging-and-
+      # auth-hardening.md): logs now carry IPs and user agents, so bound them.
+      options:
+        max-size: "10m"
+        max-file: "3"
     # ---- RCE blast-radius containment (M6 hardening) ----
     # Distroless static binary (no shell, no libc, no package manager) +
     # nonroot user; on top of that: read-only root filesystem, zero Linux
