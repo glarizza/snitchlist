@@ -224,3 +224,11 @@ WS1's rollout.
   single minor bump to **v0.16.0** covers everything once the owner is
   happy with local dev and testing. The three-minor release plan above is
   superseded; house deployment waits for the owner's milestone call.
+
+## Addendum — request terminology (owner, 2026-12-14, during local playtest)
+
+First playtest of v0.16.0 surfaced the display wording for the new request
+question: the owner wants Seerr's own vocabulary — a title was *requested*.
+The chip and prompt therefore read **"Who requested?"** / **"Who requested
+this?"**, never "asked". Landing-page copy and the chips tip text follow.
+Internal slug stays `who_requested`; bonus copy already said "requested".

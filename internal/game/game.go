@@ -584,7 +584,7 @@ func (g *Game) requestedTitles(ctx context.Context, playerID int) ([]int, error)
 	return out, rows.Err()
 }
 
-// buildWhoRequested asks who asked for a title: the request-grain main
+// buildWhoRequested asks who requested a title: the request-grain main
 // question. The answer is the first live requester (the honest grain: the
 // person who put it on the list); decoys are other active players.
 func (g *Game) buildWhoRequested(ctx context.Context, playerID, roundID int) (Question, error) {

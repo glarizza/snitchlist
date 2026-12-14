@@ -142,7 +142,7 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 		v.Kind, v.Prompt = "players", "Who DIDN'T watch this?"
 		v.Negative = true
 	case game.QWhoRequested:
-		v.Kind, v.Prompt = "players", "Who asked for this?"
+		v.Kind, v.Prompt = "players", "Who requested this?"
 	case game.QWhichWatched:
 		v.Kind = "titles"
 		var name string
