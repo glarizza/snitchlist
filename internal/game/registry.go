@@ -3,10 +3,10 @@ package game
 // The question-type registry (spec 20261214-count-and-head-to-head, C7):
 // every grain declares its kind, its ROLE (main or bonus), its attempt cap,
 // its base points and which hints may fire. Roles and bases are data, so
-// flipping a type between main and bonus (the owner's future "who_watched
+// flipping a type between main and bonus (the future "who_watched
 // as a 4-option bonus" spec) is a one-line change, not a refactor.
 // Answer identity stays (content, type) — options remain incidental
-// (owner ruling 20261214); the registry never touches that.
+// (playtest feedback 20261214); the registry never touches that.
 
 const (
 	roleMain  = "main"

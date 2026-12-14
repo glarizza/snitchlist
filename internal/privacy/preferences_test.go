@@ -114,7 +114,7 @@ func TestImportPreferencesRejectsForeignDocument(t *testing.T) {
 	}
 }
 
-// TestPreferencesSurviveHistoryReset is the owner's actual use case: wipe
+// TestPreferencesSurviveHistoryReset is the actual use case: wipe
 // gameplay, restore preferences, names come back.
 func TestPreferencesSurviveHistoryReset(t *testing.T) {
 	db := testDB(t)

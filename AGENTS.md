@@ -89,3 +89,15 @@ ai-specs/              the intent record (see §2)
 4. `make test && make vuln`, then commit.
 5. If the change alters intent (behavior, privacy, security, naming),
    add or update an `ai-specs/YYYYMMDD-*.md` describing the *why*.
+
+### Voice: commits, PRs, and player-facing copy
+
+- Write commits and PRs in the present imperative, like an engineer working
+  on this project — because that is what they are.
+- Attribute feedback to its source, not to a person: "playtest feedback
+  20261214", or just "feedback". Design calls that did not come from
+  playtest read as "design decision <date>". No "owner reported", no
+  "owner 20261214".
+- Player-facing copy speaks the player's language: question *types*, not
+  internal vocabulary ("chips", slugs, grains). Implementation terms stay
+  in code and specs, never in UI strings.

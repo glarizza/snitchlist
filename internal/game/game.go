@@ -194,7 +194,7 @@ func optionKind(qt string) string {
 	return KindUser
 }
 
-// countBucketWeights (owner-approved 20261214): the count bonus draws its
+// countBucketWeights (approved 20261214): the count bonus draws its
 // ANSWER bucket first, so the question's shape is designed rather than
 // inherited from a catalog that is ~48% zero-watchers. Zero is the spice,
 // not the meal; 3+ is the most common bucket by design. Pairs: bucket, weight.
@@ -211,7 +211,7 @@ func countBucket(n int) int {
 // roundSeenUnion: media ids already presented in this player's CURRENT
 // round — as a subject (media_id) or as an option of a title-namespace
 // question. Content identity is (content, type); a title re-entering the
-// same round through a different question type is a repeat (owner ruling
+// same round through a different question type is a repeat (playtest feedback
 // 20261214; playtest leak: a head_to_head option re-entering the next
 // main's candidate pool).
 const roundSeenUnion = `
@@ -602,7 +602,7 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 	if len(available) == 0 {
 		return Question{}, ErrNoRounds
 	}
-	// Mix weighting (owner policy 20261214): with watch material present,
+	// Mix weighting (design policy 20261214): with watch material present,
 	// requested mains are rare spice — roughly one deal in N, independent
 	// of historical counts. A count-based penalty loses to a veteran
 	// world's hundreds of answered watch rows (playtest: "I'm ONLY seeing
@@ -637,7 +637,7 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 	})
 	order = append(order, rest...)
 
-	// Mix weighting (owner policy 20261214): with watch material present,
+	// Mix weighting (design policy 20261214): with watch material present,
 	// requested mains are rare spice — roughly one deal in N, independent
 	// of historical counts. The skip is a PASS ORDER, not a pre-filter:
 	// requested is walked last when alternatives exist, and still gets
@@ -1361,7 +1361,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 // buildReveal assembles the post-guess view.
 // buildReveal assembles the post-guess view. On a CORRECT guess only the
 // option the player picked is named: naming every correct option would spoil
-// the other answers for future rounds (owner decision, 2026-12-13 — "let's
+// the other answers for future rounds (design decision 2026-12-13 — "let's
 // be able to know which selection the user made, and then if it's correct
 // only show THAT one"). A wrong guess still reveals the full answer set.
 func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
@@ -1565,7 +1565,7 @@ func (g *Game) buildBonusOtherRequestedFor(ctx context.Context, mainRoundID, pla
 		candidates = append(candidates, t)
 	}
 	// Fresh first: a bonus about an already-shown title is the recycled-
-	// question feel owners complained about.
+	// question feel playtest flagged.
 	presented, err := g.presentedMedia(ctx, playerID)
 	if err != nil {
 		return nil
@@ -1609,7 +1609,7 @@ func (g *Game) buildBonusOtherRequestedFor(ctx context.Context, mainRoundID, pla
 }
 
 // seenMediaThisRound: media ids already dealt as a subject or option in the
-// player's current round — the within-round dedup set (owner ruling:
+// player's current round — the within-round dedup set (playtest feedback:
 // content identity is (content, type); a repeat inside one round is never
 // a fresh question).
 func (g *Game) seenMediaThisRound(ctx context.Context, playerID, roundID int) map[int]bool {
@@ -1753,7 +1753,7 @@ func (g *Game) buildHeadToHead(ctx context.Context, playerID, roundID int) (Ques
 }
 
 // buildBonusCountFor: "how many people watched this?" — the count bonus.
-// The answer bucket is drawn FIRST from countBucketWeights (owner: the
+// The answer bucket is drawn FIRST from countBucketWeights (playtest feedback: the
 // answer's variety is designed, not inherited), then a title from that
 // bucket; empty buckets fall back in weight order, then to any candidate.
 // Options are four distinct integers (numeric id space); the reveal never
@@ -1905,7 +1905,7 @@ func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerI
 		candidates = append(candidates, t)
 	}
 	// Fresh first: a bonus about an already-shown title is exactly the
-	// recycled-question feel owners complained about.
+	// recycled-question feel playtest flagged.
 	presented, err := g.presentedMedia(ctx, playerID)
 	if err != nil {
 		return nil

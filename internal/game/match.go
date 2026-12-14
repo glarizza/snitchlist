@@ -186,7 +186,7 @@ func (g *Game) endRoundForQuestion(ctx context.Context, questionID int) error {
 // ------------------------------------------------------------------- recap ---
 
 // RecapTypeRow is per-question-type accuracy for one match and all-time.
-// Slug is the display class hook (chip color); Label is the owner-approved
+// Slug is the display class hook (chip color); Label is the approved
 // display name from the content registry.
 type RecapTypeRow struct {
 	Type, Slug, Label        string

@@ -1,7 +1,7 @@
 // Package content is SnitchList's content registry: the single place where
 // "Did you know?" facts, onboarding tips, and question-type display names
 // live. Adding content means adding a table entry here — no new code paths
-// elsewhere (owner request, 2026-12-13).
+// elsewhere (feedback, 2026-12-13).
 package content
 
 import (
@@ -44,7 +44,7 @@ func Facts() []Fact {
 	}
 }
 
-// Tips is the onboarding table. The hint tip is the owner's first request:
+// Tips is the onboarding table. The hint tip is the first-requested tip:
 // teach the two hint types and their point cost.
 func Tips() []Tip {
 	return []Tip{
@@ -97,7 +97,7 @@ func Pick(roundID, matches int) (Fact, Tip, int) {
 
 // ---------------------------------------------------------------- type names --
 
-// TypeName maps a question-type slug to its display name (owner-approved
+// TypeName maps a question-type slug to its display name (approved
 // 2026-12-13: Seen / Missed / Which?). Unknown slugs fall back to the slug
 // itself so new question types never crash a template.
 func TypeName(slug string) string {
@@ -105,7 +105,7 @@ func TypeName(slug string) string {
 	case "who_watched":
 		return "Seen"
 	case "who_didnt_watch":
-		return "Unseen" // owner 20261214: "Missed" read as "you missed the question"
+		return "Unseen" // playtest feedback 20261214: "Missed" read as "you missed the question"
 	case "which_watched":
 		return "Which?"
 	case "who_requested":
