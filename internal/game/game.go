@@ -1118,13 +1118,14 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 		guessed           sql.NullInt64
 		attempts          int
 		hintFifty, hintFP int
+		droppedJSON       sql.NullString
 	)
 	err := g.DB.QueryRowContext(ctx, `
 		SELECT question_type, media_id, user_id, options, answer_ids, guessed_id,
-		       attempts, hint_fifty, hint_fingerprint, wrong_guesses
+		       attempts, hint_fifty, hint_fingerprint, wrong_guesses, hint_dropped
 		FROM questions WHERE id = ? AND player_id = ?`, roundID, playerID).
 		Scan(&qt, &mediaID, &userID, &optsJSON, &ansJSON, &guessed,
-			&attempts, &hintFifty, &hintFP, &wrongJSON)
+			&attempts, &hintFifty, &hintFP, &wrongJSON, &droppedJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return GuessResult{}, ErrRoundNotFound
 	}
@@ -1140,10 +1141,19 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 	if wrongJSON.Valid && wrongJSON.String != "" {
 		_ = json.Unmarshal([]byte(wrongJSON.String), &wrong)
 	}
-	// Defense in depth: a guess must be one of the displayed choices.
+	// Defense in depth: a guess must be one of the displayed choices —
+	// which excludes anything the 50/50 hint eliminated.
+	droppedSet := map[int]bool{}
+	if droppedJSON.Valid && droppedJSON.String != "" {
+		var dropped []int
+		_ = json.Unmarshal([]byte(droppedJSON.String), &dropped)
+		for _, id := range dropped {
+			droppedSet[id] = true
+		}
+	}
 	inOptions := false
 	for _, id := range optionIDs {
-		if id == guessID {
+		if id == guessID && !droppedSet[id] {
 			inOptions = true
 			break
 		}
@@ -1244,7 +1254,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 	}
 	var keep []int
 	for _, id := range optionIDs {
-		if !ruledOut[id] {
+		if !ruledOut[id] && !droppedSet[id] {
 			keep = append(keep, id)
 		}
 	}
@@ -1669,7 +1679,40 @@ func (g *Game) UseHint(ctx context.Context, roundID, playerID int) ([]Option, er
 			keep = append(keep, id)
 		}
 	}
+	// Persist the elimination: every later server re-render of this question
+	// (fingerprint fallback, retry, reconnect) must show the same options
+	// the player is staring at (playtest: the 50/50 "came back"). The
+	// options column keeps the original set — the scoring denominator
+	// depends on it — so the dropped ids live in their own column.
+	keepSet := map[int]bool{}
+	for _, id := range keep {
+		keepSet[id] = true
+	}
+	var droppedIDs []int
+	for _, id := range remaining {
+		if !keepSet[id] {
+			droppedIDs = append(droppedIDs, id)
+		}
+	}
+	if len(droppedIDs) > 0 {
+		blob, merr := json.Marshal(droppedIDs)
+		if merr == nil {
+			if _, uerr := g.DB.ExecContext(ctx,
+				`UPDATE questions SET hint_dropped = ? WHERE id = ?`, blob, roundID); uerr != nil {
+				return nil, uerr
+			}
+		}
+	}
 	return g.optionsByIDs(ctx, optionKind(q.Type), keep, q.UserID), nil
+}
+
+// QuestionType reports a dealt question's type; used by the web layer to
+// decide hint availability without re-decoding the whole question.
+func (g *Game) QuestionType(ctx context.Context, roundID int) (string, error) {
+	var qt string
+	err := g.DB.QueryRowContext(ctx,
+		`SELECT question_type FROM questions WHERE id = ?`, roundID).Scan(&qt)
+	return qt, err
 }
 
 // UseFingerprint applies the watch-native hint: "this person also watched…".
@@ -1818,14 +1861,30 @@ func (g *Game) HintState(ctx context.Context, roundID, playerID int) (fifty, fin
 // RoundOptions loads the display options for a round (no answer marking).
 func (g *Game) RoundOptions(ctx context.Context, roundID int) []Option {
 	var qt, optsJSON string
+	var droppedJSON sql.NullString
 	var userID sql.NullInt64
 	err := g.DB.QueryRowContext(ctx,
-		`SELECT question_type, options, user_id FROM questions WHERE id = ?`, roundID).
-		Scan(&qt, &optsJSON, &userID)
+		`SELECT question_type, options, hint_dropped, user_id FROM questions WHERE id = ?`, roundID).
+		Scan(&qt, &optsJSON, &droppedJSON, &userID)
 	if err != nil {
 		return nil
 	}
 	var ids []int
 	_ = json.Unmarshal([]byte(optsJSON), &ids)
+	if droppedJSON.Valid && droppedJSON.String != "" {
+		var dropped []int
+		_ = json.Unmarshal([]byte(droppedJSON.String), &dropped)
+		ds := map[int]bool{}
+		for _, id := range dropped {
+			ds[id] = true
+		}
+		var kept []int
+		for _, id := range ids {
+			if !ds[id] {
+				kept = append(kept, id)
+			}
+		}
+		ids = kept
+	}
 	return g.optionsByIDs(ctx, optionKind(qt), ids, anchorInt(userID))
 }

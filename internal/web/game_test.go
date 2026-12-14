@@ -873,3 +873,75 @@ func TestPreferenceExportImportRoutes(t *testing.T) {
 		t.Errorf("override after restore = %q, want Rob", override)
 	}
 }
+
+// Playtest 2026-12-14: on a who_didnt_watch question the fingerprint hint
+// must never be offered (no "this person" anchor), the 50/50 reduction must
+// survive every server re-render, and a failed fingerprint attempt must not
+// leave its button on the screen.
+func TestHintFlowWhoDidntWatch(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	// Thick the world so who_didnt_watch has a 6-option shape: movie 3
+	// watched only by Dave (4); add users 5 and 6 as further non-watchers.
+	for _, u := range []int{5, 6} {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, ?, '2026-12-11T00:00:00Z')`, u, "User"+strconv.Itoa(u)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// who_didnt_watch needs media with >= minInversionViewers (5) distinct
+	// watchers; users 2-5 join user 1 (gameWorld already has 1->media 1).
+	for u := 2; u <= 5; u++ {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (?, 1, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forceMainType(t, db, playerID, "who_didnt_watch")
+	w := do(app, http.MethodPost, "/round", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("deal = %d", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "/hint\"") && !strings.Contains(body, "/hint") {
+		t.Fatalf("no hint buttons at all:\n%s", body)
+	}
+	if !strings.Contains(body, "50/50") {
+		t.Errorf("50/50 hint missing:\n%s", body)
+	}
+	if strings.Contains(body, "hint/same") {
+		t.Errorf("fingerprint hint offered on who_didnt_watch:\n%s", body)
+	}
+	roundID, _, optionIDs, _ := currentRound(t, db, playerID)
+	if len(optionIDs) != 6 {
+		t.Fatalf("want 6 options, got %d", len(optionIDs))
+	}
+	// Use 50/50: reduction applies and the fingerprint button stays hidden.
+	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/hint", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("hint = %d", w.Code)
+	}
+	body = w.Body.String()
+	if strings.Contains(body, "hint/same") {
+		t.Errorf("fingerprint hint offered after 50/50:\n%s", body)
+	}
+	if n := strings.Count(body, `class="opt"`); n != 3 {
+		t.Errorf("want 3 options after 50/50, got %d:\n%s", n, body)
+	}
+	// A failed fingerprint attempt must report "not used", keep the
+	// persisted reduction, and drop the fingerprint button for good.
+	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/hint/same", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("hint/same = %d", w.Code)
+	}
+	body = w.Body.String()
+	if !strings.Contains(body, "hint not used") {
+		t.Errorf("missing not-used note:\n%s", body)
+	}
+	if strings.Contains(body, "hint/same") {
+		t.Errorf("fingerprint button survived a failed attempt:\n%s", body)
+	}
+	if n := strings.Count(body, `class="opt"`); n != 3 {
+		t.Errorf("re-render lost the 50/50 reduction (%d options):\n%s", n, body)
+	}
+}

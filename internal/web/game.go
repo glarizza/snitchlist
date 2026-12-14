@@ -113,10 +113,10 @@ func (a *App) handleRoundStart(w http.ResponseWriter, r *http.Request) {
 // NO answer field (D13): the correct option is indistinguishable from the
 // decoys until the guess is submitted.
 type roundView struct {
-	RoundID         int
-	Type            string
-	Kind            string // "players" | "titles"
-	Prompt          string
+	RoundID int
+	Type    string
+	Kind    string // "players" | "titles"
+	Prompt  string
 	// Negative marks the inverted question ("who DIDN'T watch…") so the
 	// UI can cue it in red — it reads differently from every other
 	// question and players should notice the switch instantly (playtest).
@@ -219,9 +219,13 @@ func (a *App) handleHint(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Log.Debug("hint used", "user", sess.UserID, "round", roundID, "type", "fifty", "optionsLeft", len(options))
 	_, fp := a.hintState(r, roundID, sess.UserID)
+	// The fingerprint hint needs a "this person" anchor; who_didnt_watch
+	// has none, so never offer it there on any render path (playtest).
+	qt, _ := a.Game.QuestionType(r.Context(), roundID)
 	a.renderFragment(w, "options.html", hintView{
 		RoundID: roundID, Options: options,
-		ShowFifty: false, ShowFingerprint: !fp,
+		ShowFifty:       false,
+		ShowFingerprint: !fp && qt != game.QWhoDidntWatch,
 	})
 }
 
@@ -246,7 +250,10 @@ func (a *App) handleSameHint(w http.ResponseWriter, r *http.Request) {
 		fifty, _ := a.hintState(r, roundID, sess.UserID)
 		view.Options = a.currentOptions(r, roundID)
 		view.Note = "They haven't watched another title yet — hint not used."
-		view.ShowFifty = !fifty
+		view.ShowFifty = !fifty && len(view.Options) > 2
+		// The fingerprint hint cannot succeed here; offering it again
+		// would be a lie (playtest: failure loop).
+		view.ShowFingerprint = false
 		a.renderFragment(w, "fingerprint.html", view)
 		return
 	case err != nil:
@@ -265,7 +272,7 @@ func (a *App) handleSameHint(w http.ResponseWriter, r *http.Request) {
 	fifty, _ := a.hintState(r, roundID, sess.UserID)
 	view.Options = options
 	view.Fingerprint = &fp
-	view.ShowFifty = !fifty
+	view.ShowFifty = !fifty && len(options) > 2
 	a.renderFragment(w, "fingerprint.html", view)
 }
 
@@ -323,11 +330,12 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		a.Log.Debug("wrong guess, retry",
 			"user", sess.UserID, "round", roundID, "attemptsLeft", reveal.AttemptsLeft)
 		fifty, fp := a.hintState(r, roundID, sess.UserID)
+		qt, _ := a.Game.QuestionType(r.Context(), roundID)
 		view := hintView{
 			RoundID: roundID, Options: reveal.Remaining,
 			AttemptsLeft:    reveal.AttemptsLeft,
 			ShowFifty:       !fifty && len(reveal.Remaining) > 2,
-			ShowFingerprint: !fp,
+			ShowFingerprint: !fp && qt != game.QWhoDidntWatch,
 		}
 		a.fillHintMedia(r, roundID, &view)
 		a.renderFragment(w, "wrongguess.html", view)

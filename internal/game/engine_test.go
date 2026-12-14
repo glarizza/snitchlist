@@ -1855,3 +1855,65 @@ func TestNoRepeatSubjectWithinRound(t *testing.T) {
 		}
 	}
 }
+
+// The 50/50 reduction is stored on the question row so every later
+// re-render (fingerprint fallback, retry, reconnect) shows the same
+// options the player sees (playtest 2026-12-14).
+func TestUseHintPersistsReduction(t *testing.T) {
+	db := testDB(t)
+	for u := 1; u <= 4; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'P' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for m := 1; m <= 3; m++ {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', 'M' || ?, 2021, '2026-12-11T00:00:00Z')`, m, 100+m, m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+			1, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGame(t, db)
+	ctx := context.Background()
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	q, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := g.UseHint(ctx, q.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := g.RoundOptions(ctx, q.ID)
+	if len(after) != len(kept) {
+		t.Fatalf("RoundOptions after hint: %d vs kept %d", len(after), len(kept))
+	}
+	for i := range kept {
+		if after[i].ID != kept[i].ID {
+			t.Fatalf("persisted reduction differs: %v vs %v", after, kept)
+		}
+	}
+	// A guess for a dropped option is now rejected.
+	for _, o := range q.Options {
+		dropped := true
+		for _, k := range kept {
+			if k.ID == o.ID {
+				dropped = false
+			}
+		}
+		if dropped {
+			if _, err := g.SubmitGuess(ctx, q.ID, 1, o.ID); err != ErrInvalidGuess {
+				t.Fatalf("dropped option %d guess err = %v", o.ID, err)
+			}
+			break
+		}
+	}
+}
