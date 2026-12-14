@@ -1,6 +1,8 @@
 # Count & Head-to-Head Questions (v0.18.0 candidate)
 
-Status: **PROPOSED — awaiting owner approval 2026-12-14.** Not implemented.
+Status: **PROPOSED — owner reviewed 2026-12-14 with amendments (weights
+inverted toward 3+, matchup one-shot at 50-or-0); amendments folded in,
+final go-ahead pending.** Not implemented.
 
 Owner conversation 2026-12-14 (shower idea + follow-up): a "how many people
 watched this?" bonus, a softened reveal that no longer gives the count away,
@@ -55,7 +57,7 @@ Goals:
   answer distribution.
 - Reveal no longer states the watcher count on main questions.
 - `head_to_head`: "Which did MORE/FEWER people watch?" between two close
-  counts — a main question with honest, reduced point values.
+  counts — a one-shot main question worth 50 points or 0.
 - A question-type registry so main/bonus roles and point bases are data, not
   code paths.
 
@@ -71,22 +73,32 @@ Non-goals (explicitly deferred to a future spec, per owner):
 
 - **C1 — The count bonus draws an answer bucket first, then a title.**
   Weights (tunable constants, owner-tuned after first playtest):
-  `{0: 30%, 1: 25%, 2: 25%, 3+: 20%}`. The bucket target beats the catalog's
-  natural shape (48/32/20) by design; a bucket with no eligible title falls
-  back to the nearest populated bucket in weight order, then to any title.
+  `{0: 20%, 1: 25%, 2: 25%, 3+: 30%}`. Owner correction 2026-12-14: an
+  earlier draft gave 0 the *highest* weight, which would have reproduced the
+  fatigue in the opposite direction; zero-watch answers are the spice, so
+  they get the lowest weight and 3+ the highest. The bucket target still
+  beats the catalog's natural shape (48/32/20) by design; a bucket with no
+  eligible title falls back to the nearest populated bucket in weight order,
+  then to any title.
 - **C2 — The count question never re-asks a revealed fact.** The chosen title
   must not be in the current round's seen-subject set (round dedup) and must
   not be the main question's subject. With C3 (reveal stops printing the
   count) this is belt-and-braces: the fact has exactly one home.
 - **C3 — Main reveals drop the "Watched by N person(s)." line entirely.**
   The who-answer stays; the how-many leaves. The recap is unchanged.
-- **C4 — Head-to-head is a MAIN question with reduced base points.**
+- **C4 — Head-to-head is a MAIN question, one-shot, 50 points or 0.**
   Owner reasoning: 50/50 odds against 1-in-N mains, so paying 100 first-try
-  would overpay a coin flip. Proposal: base **50** first-try, **25** on the
-  second guess; hint discounts use the existing formula against its own
-  option count. It earns the main slot because (a) it is inclusive (content
-  familiarity, not social knowledge), (b) its 2-option grain is structurally
-  unlike every other main, and (c) it gives rounds a non-people question.
+  would overpay a coin flip. Owner correction 2026-12-14: there is no second
+  guess at all — with two options a wrong first guess *is* the answer, so a
+  retry would pay for nothing. The type's attempt cap is **1**: correct pays
+  **50**, wrong pays **0** and finalizes straight to the reveal. Hints are
+  unavailable for the type as well: 50/50 on two options would delete the
+  wrong option (the existing ">2 options" rule already hides it), and the
+  fingerprint hint needs an anchor person a content-vs-content question
+  does not have; both are gated in the registry. It earns the main slot
+  because (a) it is inclusive (content familiarity, not social knowledge),
+  (b) its 2-option grain is structurally unlike every other main, and (c) it
+  gives rounds a non-people question.
 - **C5 — Matchup fairness window.** Both titles' watcher counts must differ
   by **1 or 2** (`matchupWindowMin = 1, matchupWindowMax = 2`). Ties are
   excluded (unanswerable); 8-vs-0 style blowouts are excluded (obvious).
@@ -139,6 +151,10 @@ Non-goals (explicitly deferred to a future spec, per owner):
   in the round's seen set), then pick B among candidates whose count differs
   from A's by 1–2 (C5); if none, the type is unavailable for this deal and
   the existing pass-order machinery falls through to other mains.
+- One-shot (C4): the attempt cap for this type is 1. A wrong first guess
+  finalizes at 0 points and renders the reveal directly — no retry fragment,
+  no second guess, no hint buttons (neither hint can work on a two-option
+  content-vs-content question).
 - Prompt: "Which did MORE people watch?" or "…FEWER…", random per deal.
 - Both titles' posters/metadata render as option cards; the guess is one of
   the two.
@@ -152,7 +168,8 @@ Non-goals (explicitly deferred to a future spec, per owner):
 - `internal/game/registry.go` (new): `questionDef` table keyed by type name.
   Fields: kind (`players|titles|numeric|matchup`), role (`main|bonus`),
   prompt func, availability func, option-builder func, base points, min/max
-  option counts.
+  option counts, attempt cap (1 for the one-shot matchup), and hint
+  availability (which hints may fire, if any).
 - `buildMain`/`buildBonus` and the web view builder consult the registry
   instead of switch literals. Existing types keep their current roles and
   points; only the two new types are added by this spec.
@@ -201,6 +218,10 @@ Non-goals (explicitly deferred to a future spec, per owner):
   unavailable world (all counts far apart) skips the type cleanly.
 - Unit: numeric option ids never collide with media/user ids; guess
   validation accepts numeric ids and rejects media ids.
+- Unit: the one-shot matchup finalizes at 0 points on a wrong first guess
+  with no retry fragment; a correct first guess pays 50.
+- Unit: the 3+ bucket actually deals at its weight over a seeded world (the
+  C1 correction is pinned, not assumed).
 - Web: reveal fragment no longer contains "Watched by" on a main reveal;
   bonus_count fragment renders four numeric buttons; matchup fragment renders
   two cards and, after the guess, the "7 vs. 5" style reveal.
