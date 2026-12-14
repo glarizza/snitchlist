@@ -26,9 +26,9 @@ type Fact struct {
 // early on. MinRounds gates it: the tip only appears once the player has
 // finished at least that many matches.
 type Tip struct {
-	ID         string
+	ID        string
 	MinRounds int
-	Text       string
+	Text      string
 }
 
 // Facts is the computed-fact table. Order matters: Pick() rotates by match
@@ -49,19 +49,19 @@ func Facts() []Fact {
 func Tips() []Tip {
 	return []Tip{
 		{
-			ID:         "hints",
+			ID:        "hints",
 			MinRounds: 1,
-			Text:       "Two hints exist: 50/50 trims half the wrong answers, and the fingerprint shows one thing this person also watched — each one trims your round's points.",
+			Text:      "Two hints exist: 50/50 trims half the wrong answers, and the fingerprint shows one thing this person also watched — each one trims your round's points.",
 		},
 		{
-			ID:         "chips",
+			ID:        "chips",
 			MinRounds: 1,
-			Text:       "Chips decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list.",
+			Text:      "Chips decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list.",
 		},
 		{
-			ID:         "bonus",
+			ID:        "bonus",
 			MinRounds: 2,
-			Text:       "Every main question hides a bonus worth 25 points — often a question about the very person the main question was about.",
+			Text:      "Every main question hides a bonus worth 25 points — often a question about the very person the main question was about.",
 		},
 	}
 }
@@ -105,11 +105,15 @@ func TypeName(slug string) string {
 	case "who_watched":
 		return "Seen"
 	case "who_didnt_watch":
-		return "Unseen"   // owner 20261214: "Missed" read as "you missed the question"
+		return "Unseen" // owner 20261214: "Missed" read as "you missed the question"
 	case "which_watched":
 		return "Which?"
 	case "who_requested":
-		return "Requested?"  // owner 20261214: Seerr's word is "request"
+		return "Requested?" // owner 20261214: Seerr's word is "request"
+	case "head_to_head":
+		return "Matchup?"
+	case "bonus_count":
+		return "How many?"
 	case "bonus_other_requested":
 		return "Other requests?"
 	default:

@@ -2118,3 +2118,77 @@ func TestHeadToHeadUnavailableOnBlowouts(t *testing.T) {
 		t.Fatal("0-vs-5 blowout must not make head_to_head available")
 	}
 }
+
+// The recap's by-type rows must list every main grain, including the new
+// head-to-head (playtest 2026-12-14: round #3 played a matchup and the
+// recap showed no row for it).
+func TestRecapIncludesHeadToHead(t *testing.T) {
+	for seed := 1; seed <= 30; seed++ {
+		db := testDB(t)
+		ctx := context.Background()
+		for u := 1; u <= 4; u++ {
+			if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+				VALUES (?, 'P' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		counts := map[int][]int{
+			1: {1, 2, 3, 4}, 2: {1, 2, 3, 4}, 3: {1, 2, 3}, 4: {1, 2, 3},
+			5: {1, 2}, 6: {1, 2}, 7: {1}, 8: {2}, 9: {}, 10: {},
+			11: {1, 2, 3, 4}, 12: {1, 2, 3},
+		}
+		for m, ws := range counts {
+			if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+				VALUES (?, ?, 'movie', 'M' || ?, 2021, '2026-12-11T00:00:00Z')`, m, 500+m, m); err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range ws {
+				if _, err := db.Exec(`INSERT INTO user_watched
+					(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+					VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+					u, m); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		g := &Game{DB: db, Rand: rand.New(rand.NewSource(int64(seed))), Options: 6}
+		if _, err := g.StartRound(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		dealtH2H := false
+		for i := 0; i < 6; i++ {
+			q, err := g.NewQuestion(ctx, 1)
+			if err != nil {
+				break
+			}
+			if q.Type == QHeadToHead {
+				dealtH2H = true
+			}
+			if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !dealtH2H {
+			continue // rotation didn't offer it this seed; try the next
+		}
+		r, err := g.RoundRecap(ctx, 1)
+		if err != nil {
+			t.Fatalf("seed %d: recap: %v", seed, err)
+		}
+		for _, row := range r.Types {
+			if row.Type != QHeadToHead {
+				continue
+			}
+			if row.RoundTotal < 1 {
+				t.Fatalf("seed %d: h2h row without a this-round count", seed)
+			}
+			if row.Label != "Matchup?" {
+				t.Fatalf("seed %d: h2h label = %q", seed, row.Label)
+			}
+			t.Logf("seed %d: h2h row ok (%d this round)", seed, row.RoundTotal)
+			return
+		}
+		t.Fatalf("seed %d: dealt a head_to_head but the recap has no row for it", seed)
+	}
+	t.Fatal("no seed in 1..30 ever dealt a head_to_head; test world is wrong")
+}

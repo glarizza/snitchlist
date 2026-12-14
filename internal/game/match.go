@@ -233,7 +233,7 @@ type Recap struct {
 	Fact                   string
 }
 
-var recapTypeOrder = []string{QWhoWatched, QWhoDidntWatch, QWhichWatched, QWhoRequested}
+var recapTypeOrder = []string{QWhoWatched, QWhoDidntWatch, QWhichWatched, QWhoRequested, QHeadToHead}
 
 // typeName delegates to the content registry (Seen / Missed / Which?).
 var typeName = content.TypeName
