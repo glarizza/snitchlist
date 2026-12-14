@@ -98,6 +98,10 @@ ai-specs/              the intent record (see §2)
   changes especially, since tests cannot see them.
 - Push to the PR once local playtest has borne out the change. CI (required
   `test` check on main) then guards the merge.
+- Releases are pressed on demand via the `release-dispatch` workflow (the
+  button, or `gh workflow run release-dispatch.yml`), never by pushing tags
+  by hand. Its guardrails (VERSION ahead of tags, no existing tag, actor
+  recorded) are the release policy; `dry_run` tests them safely.
 - Repo content never describes deployment topology: which machine or
   instance runs what is an implementation detail of the operator. Refer to
   deployments neutrally ("a deployment", "an instance", "the running

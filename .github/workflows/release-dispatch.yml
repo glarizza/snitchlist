@@ -1,0 +1,119 @@
+name: release-dispatch
+
+# The "hit the button" release workflow. Merging to main never releases;
+# pressing this button is the release decision. Guardrails run in order and
+# any failure stops the run before a tag exists. A dry run exercises the same
+# guards without pushing anything, so the button can be tested safely.
+#
+# Access: GitHub only offers workflow dispatch to users with write access to
+# the repository, so "anyone" cannot press it. The permission step below is
+# defense in depth and, more importantly, records who pressed the button.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate guardrails without pushing a tag"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-dispatch
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record who pressed the button
+        run: |
+          {
+            echo "## Release dispatch"
+            echo ""
+            echo "- Pressed by: @${{ github.actor }}"
+            echo "- Ref: \`${{ github.ref }}\`"
+            echo "- Dry run: ${{ inputs.dry_run }}"
+            echo "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # tags are guardrail inputs
+
+      - name: Confirm the actor holds write access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          perm=$(gh api "repos/${{ github.repository }}/collaborators/${{ github.actor }}/permission" --jq .permission 2>/dev/null || echo unknown)
+          case "$perm" in
+            admin|maintain|write)
+              echo "Actor permission: $perm — ok." ;;
+            read|none)
+              echo "::error::@${{ github.actor }} holds only '$perm' access; releases are collaborators-with-write only."
+              exit 1 ;;
+            *)
+              echo "::warning::Permission API unavailable ($perm); relying on GitHub's write-access restriction for dispatch." ;;
+          esac
+
+      - name: Guard - real releases dispatch from main only
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "::error::A real release dispatches from main only (got ${{ github.ref }}). Use dry_run to test elsewhere."
+            exit 1
+          fi
+
+      - name: Guard - VERSION is bare semver and ahead of the latest tag
+        id: version
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if ! printf '%s' "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::VERSION '$v' is not bare semver (x.y.z); fix it with make version-minor|patch|major."
+            exit 1
+          fi
+          latest=$(git tag --list 'v*' --sort=-v:refname | head -1)
+          latest=${latest#v}
+          if [ -z "$latest" ]; then
+            echo "No prior tag; $v accepted as the first release."
+            exit 0
+          fi
+          older=$(printf '%s\n%s\n' "$v" "$latest" | sort -V | head -1)
+          if [ "$older" != "$v" ]; then
+            echo "::error::VERSION $v is not ahead of the latest tag v$latest; bump VERSION first (make version-minor|patch)."
+            exit 1
+          fi
+          echo "Latest tag v$latest; $v is ahead."
+
+      - name: Guard - no tag may already exist for this version
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "::error::Tag v$v already exists. Releases are immutable: bump VERSION (make version-minor|patch) to cut a new release, or delete the tag by hand only if it was cut in error."
+            exit 1
+          fi
+
+      - name: Tag and push
+        if: ${{ !inputs.dry_run }}
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          git tag -a "v$v" -m "Release v$v - dispatched by @${{ github.actor }} via workflow_dispatch"
+          git push origin "v$v"
+          {
+            echo "## Tagged v$v"
+            echo ""
+            echo "release.yml now runs on its own: goreleaser binaries plus the GHCR image."
+            echo "Pressed by @${{ github.actor }}; the annotated tag message records the same."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dry run summary
+        if: ${{ inputs.dry_run }}
+        run: |
+          {
+            echo "## Dry run passed"
+            echo ""
+            echo "Guardrails all green. A real press would tag **v${{ steps.version.outputs.version }}** at \`$(git rev-parse --short HEAD)\`."
+          } >> "$GITHUB_STEP_SUMMARY"
