@@ -2,9 +2,14 @@ package web
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
+	"time"
+
+	"github.com/glarizza/snitchlist/internal/privacy"
 )
 
 // adminUserRow is one row of the admin user list.
@@ -84,6 +89,8 @@ func (a *App) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	lastErr, _ := getSetting(r, a.DB, "last_sync_error")
 	lastWatch, _ := getSetting(r, a.DB, "last_watch_sync_ok_at")
 
+	imported, _ := strconv.Atoi(r.URL.Query().Get("imported"))
+	skipped, _ := strconv.Atoi(r.URL.Query().Get("skipped"))
 	a.render(w, r, "admin.html", map[string]any{
 		"CSRFToken": sess.CSRFToken,
 		"Users":     users,
@@ -92,7 +99,76 @@ func (a *App) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"LastSync":  lastOK,
 		"LastErr":   lastErr,
 		"LastWatch": lastWatch,
+		"Imported":  imported,
+		"Skipped":   skipped,
 	})
+}
+
+// handleExportPreferences serves the preference backup document (spec
+// 20261214 WS3): preferred names, opt-outs, hiding, game-admin flags,
+// access approvals, hidden media — never gameplay data.
+func (a *App) handleExportPreferences(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	if !a.isAdmin(sess) {
+		http.Error(w, "admin only", http.StatusForbidden)
+		return
+	}
+	doc, err := a.Privacy.ExportPreferences(r.Context())
+	if err != nil {
+		a.Log.Error("export preferences", "error", err)
+		http.Error(w, "export failed", http.StatusInternalServerError)
+		return
+	}
+	body, err := privacy.MarshalPreferences(doc)
+	if err != nil {
+		a.Log.Error("marshal preferences", "error", err)
+		http.Error(w, "export failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition",
+		fmt.Sprintf("attachment; filename=\"snitchlist-preferences-%s.json\"",
+			time.Now().UTC().Format("20060102")))
+	_, _ = w.Write(body)
+}
+
+// handleImportPreferences merges an uploaded preference document back in:
+// the undo button for "I wiped the database and re-typed everyone's names".
+func (a *App) handleImportPreferences(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	if !a.isAdmin(sess) {
+		http.Error(w, "admin only", http.StatusForbidden)
+		return
+	}
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		http.Error(w, "upload failed", http.StatusBadRequest)
+		return
+	}
+	file, _, err := r.FormFile("doc")
+	if err != nil {
+		http.Error(w, "missing document", http.StatusBadRequest)
+		return
+	}
+	defer file.Close() //nolint:errcheck
+	body, err := io.ReadAll(io.LimitReader(file, 4<<20))
+	if err != nil {
+		http.Error(w, "upload failed", http.StatusBadRequest)
+		return
+	}
+	var doc privacy.PreferenceDocument
+	if err := json.Unmarshal(body, &doc); err != nil {
+		http.Error(w, "not a preferences document", http.StatusBadRequest)
+		return
+	}
+	applied, skipped, err := a.Privacy.ImportPreferences(r.Context(), sess.UserID, &doc)
+	if err != nil {
+		a.Log.Error("import preferences", "error", err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r,
+		fmt.Sprintf("/admin?imported=%d&skipped=%d", applied, skipped),
+		http.StatusFound)
 }
 
 // handleAdminPost performs admin on-behalf actions: opt_out, opt_in,

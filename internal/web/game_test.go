@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"mime/multipart"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -788,5 +790,77 @@ func forceMainType(t *testing.T, db *sql.DB, playerID int, keep string) {
 			t.Fatal(err)
 		}
 		n++
+	}
+}
+
+func TestPreferenceExportImportRoutes(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	if _, err := db.Exec(`UPDATE users SET plex_username = 'robin',
+		display_name_override = 'Rob' WHERE id = ?`, playerID); err != nil {
+		t.Fatal(err)
+	}
+	app.AdminPlexUsernames = []string{"ROBIN"}
+	// A non-admin session is refused on the export route.
+	other, err := app.Sessions.Create(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodGet, "/admin/export-preferences", other.Token, nil)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("non-admin export = %d, want 403", w.Code)
+	}
+	// Admin export downloads the document.
+	w = do(app, http.MethodGet, "/admin/export-preferences", token, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "snitchlist-preferences") ||
+		!strings.Contains(w.Body.String(), "Rob") {
+		t.Fatalf("admin export = %d: %s", w.Code, w.Body.String())
+	}
+	exportBody := w.Body.Bytes()
+	// Import without CSRF is refused.
+	req := httptest.NewRequest(http.MethodPost, "/admin/import-preferences", nil)
+	req.AddCookie(&http.Cookie{Name: "__Host-session", Value: token})
+	w = httptest.NewRecorder()
+	app.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("no-CSRF import = %d, want 403", w.Code)
+	}
+	// Wipe the override, then restore it via a multipart upload.
+	if _, err := db.Exec(`UPDATE users SET display_name_override = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := app.Sessions.Lookup(req.Context(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("doc", "prefs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(exportBody); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.WriteField("_csrf", sess.CSRFToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/admin/import-preferences", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.AddCookie(&http.Cookie{Name: "__Host-session", Value: token})
+	w = httptest.NewRecorder()
+	app.Routes().ServeHTTP(w, req)
+	if w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "imported=") {
+		t.Fatalf("import = %d %q", w.Code, w.Header().Get("Location"))
+	}
+	var override string
+	if err := db.QueryRow(`SELECT display_name_override FROM users WHERE id = ?`,
+		playerID).Scan(&override); err != nil {
+		t.Fatal(err)
+	}
+	if override != "Rob" {
+		t.Errorf("override after restore = %q, want Rob", override)
 	}
 }

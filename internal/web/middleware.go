@@ -40,7 +40,13 @@ func (a *App) withSession(next http.Handler) http.Handler {
 				token := r.Header.Get("X-CSRF-Token")
 				if token == "" {
 					// Allow plain form posts (e.g. logout) with a _csrf field.
-					_ = r.ParseForm()
+					// Multipart uploads (preference restore) need the multipart
+					// parse — ParseForm ignores multipart bodies.
+					if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+						_ = r.ParseMultipartForm(4 << 20)
+					} else {
+						_ = r.ParseForm()
+					}
 					token = r.PostFormValue("_csrf")
 				}
 				if token != sess.CSRFToken {

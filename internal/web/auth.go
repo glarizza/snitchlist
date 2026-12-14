@@ -145,6 +145,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /me/delete", a.requireSession(a.handleDeleteData))
 	mux.HandleFunc("GET /admin", a.requireSession(a.handleAdmin))
 	mux.HandleFunc("POST /admin", a.requireSession(a.handleAdminPost))
+	mux.HandleFunc("GET /admin/export-preferences", a.requireSession(a.handleExportPreferences))
+	mux.HandleFunc("POST /admin/import-preferences", a.requireSession(a.handleImportPreferences))
 	mux.HandleFunc("POST /round/{id}/hint", a.requireSession(a.handleHint))
 	mux.HandleFunc("POST /round/{id}/hint/same", a.requireSession(a.handleSameHint))
 	mux.HandleFunc("POST /round/{id}/about", a.requireSession(a.handleAbout))
