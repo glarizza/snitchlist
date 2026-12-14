@@ -156,3 +156,31 @@ func TestAccessEnvParsing(t *testing.T) {
 		t.Errorf("bad bool: %v", err)
 	}
 }
+
+// Source flexibility (spec 20261214 WS2): Seerr alone, Tautulli alone, or
+// both; zero sources is a boot error; a half Seerr pair is a typo.
+func TestLoadSourceFlexibility(t *testing.T) {
+	env := map[string]string{}
+	if _, err := load(getenvFrom(env)); err == nil ||
+		!strings.Contains(err.Error(), "at least one source") {
+		t.Errorf("zero sources err = %v", err)
+	}
+	env["TAUTULLI_URL"] = "http://tautulli:8181"
+	if _, err := load(getenvFrom(env)); err == nil ||
+		!strings.Contains(err.Error(), "at least one source") {
+		t.Errorf("half tautulli err = %v", err)
+	}
+	env["TAUTULLI_API_KEY"] = "k"
+	c, err := load(getenvFrom(env))
+	if err != nil {
+		t.Fatalf("tautulli-only: %v", err)
+	}
+	if !c.HasTautulli || c.HasSeerr {
+		t.Errorf("hasSeerr/hasTautulli = %v/%v", c.HasSeerr, c.HasTautulli)
+	}
+	env2 := map[string]string{"SEERR_URL": "http://seerr:5055"}
+	if _, err := load(getenvFrom(env2)); err == nil ||
+		!strings.Contains(err.Error(), "must be set together") {
+		t.Errorf("half seerr err = %v", err)
+	}
+}

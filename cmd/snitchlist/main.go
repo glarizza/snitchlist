@@ -86,13 +86,19 @@ func run() error {
 	}
 	defer db.Close()
 
-	client := seerr.New(cfg.SeerrURL, cfg.SeerrAPIKey)
-	syncer := &sync.Syncer{
-		DB:           db,
-		Client:       client,
-		Log:          log,
-		StartDate:    cfg.DataStartDate,
-		HasStartDate: cfg.HasStartDate,
+	// Seerr sync only runs when a complete Seerr pair is configured; a
+	// Tautulli-only install syncs watch facts alone (spec 20261214 WS2).
+	var client *seerr.Client
+	var syncer *sync.Syncer
+	if cfg.HasSeerr {
+		client = seerr.New(cfg.SeerrURL, cfg.SeerrAPIKey)
+		syncer = &sync.Syncer{
+			DB:           db,
+			Client:       client,
+			Log:          log,
+			StartDate:    cfg.DataStartDate,
+			HasStartDate: cfg.HasStartDate,
+		}
 	}
 
 	// Watch sync (optional; design doc §18.2 — aggregate-only).
@@ -118,7 +124,8 @@ func run() error {
 	app.Privacy = &privacy.Service{DB: db}
 	app.AdminPlexUsernames = cfg.AdminPlexUsernames
 	app.AdminPlexIDs = cfg.AdminPlexIDs
-	app.SeerrConfigured = cfg.SeerrURL != ""
+	app.SeerrConfigured = cfg.HasSeerr
+	app.WatchConfigured = cfg.HasTautulli
 	app.OptedOutCanPlay = cfg.OptedOutCanPlay
 	app.RequireApproval = cfg.RequireApproval
 	app.TrustProxyHeaders = cfg.TrustProxyHeaders
@@ -127,6 +134,10 @@ func run() error {
 	app.AuthLimiter = web.NewIPLimit(20, time.Minute)
 	app.GlobalLimiter = web.NewIPLimit(600, time.Minute)
 	app.RunSync = func() {
+		if syncer == nil {
+			log.Warn("manual sync requested but no Seerr source is configured")
+			return
+		}
 		runCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		if _, err := syncer.RunOnce(runCtx); err != nil {
@@ -152,7 +163,11 @@ func run() error {
 		defer ticker.Stop()
 		for {
 			sctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-			res, err := syncer.RunOnce(sctx)
+			var res sync.Result
+			var err error
+			if syncer != nil {
+				res, err = syncer.RunOnce(sctx)
+			}
 			cancel()
 			if err != nil {
 				log.Error("sync failed; serving cached data", "error", err)

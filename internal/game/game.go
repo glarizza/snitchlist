@@ -27,6 +27,7 @@ const (
 	QBonusRequested  = "bonus_requested"
 	QBonusOtherWatch = "bonus_other_watcher"
 	QBonusOtherTitle = "bonus_other_title"
+	QWhoRequested    = "who_requested"
 
 	// bonusOptions is the fixed option count for bonus questions —
 	// deliberately easier than main questions.
@@ -395,6 +396,15 @@ func (g *Game) structureAvailable(ctx context.Context, qt string) bool {
 				GROUP BY uw.media_id HAVING count(DISTINCT uw.user_id) >= %d)`,
 			minInversionViewers)).Scan(&n)
 		return n > 0
+	case QWhoRequested:
+		var n int
+		_ = g.DB.QueryRowContext(ctx, `
+			SELECT count(*) FROM media m
+			WHERE m.meta_synced_at IS NOT NULL
+			  AND EXISTS (SELECT 1 FROM requests r JOIN users u ON u.id = r.requested_by
+			              WHERE r.media_id = m.id AND r.deleted = 0 AND r.status <> 3
+			                AND u.deleted = 0 AND u.opted_out = 0)`).Scan(&n)
+		return n > 0
 	}
 	return false
 }
@@ -426,7 +436,7 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 		return Question{}, ErrRoundComplete
 	}
 
-	types := []string{QWhoWatched, QWhichWatched, QWhoDidntWatch}
+	types := []string{QWhoWatched, QWhichWatched, QWhoDidntWatch, QWhoRequested}
 	var available []string
 	counts := map[string]int{}
 	rows, err := g.DB.QueryContext(ctx, `
@@ -467,6 +477,8 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 		return g.buildWhoWatched(ctx, playerID, roundID)
 	case QWhichWatched:
 		return g.buildWhichWatched(ctx, playerID, roundID)
+	case QWhoRequested:
+		return g.buildWhoRequested(ctx, playerID, roundID)
 	case QWhoDidntWatch:
 		return g.buildWhoDidntWatch(ctx, playerID, roundID)
 	}
@@ -543,6 +555,66 @@ func (g *Game) buildWhoWatched(ctx context.Context, playerID, roundID int) (Ques
 		}
 	}
 	return g.insertQuestion(ctx, playerID, QWhoWatched, mediaID, 0, ids, answers, roundID)
+}
+
+// requestedTitles returns media ids with a live request, fresh-first then
+// random — the request-grain analogue of eligibleTitles for installs
+// without Tautulli watch data (spec 20261214 WS2).
+func (g *Game) requestedTitles(ctx context.Context, playerID int) ([]int, error) {
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT m.id FROM media m
+		WHERE m.meta_synced_at IS NOT NULL
+		  AND EXISTS (
+			SELECT 1 FROM requests r JOIN users u ON u.id = r.requested_by
+			WHERE r.media_id = m.id AND r.deleted = 0 AND r.status <> 3
+			  AND u.deleted = 0 AND u.opted_out = 0)
+		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// buildWhoRequested asks who asked for a title: the request-grain main
+// question. The answer is the first live requester (the honest grain: the
+// person who put it on the list); decoys are other active players.
+func (g *Game) buildWhoRequested(ctx context.Context, playerID, roundID int) (Question, error) {
+	titles, err := g.requestedTitles(ctx, playerID)
+	if err != nil || len(titles) == 0 {
+		return Question{}, ErrNoRounds
+	}
+	mediaID := titles[0]
+	var answer int
+	if err := g.DB.QueryRowContext(ctx, `
+		SELECT requested_by FROM requests
+		WHERE media_id = ? AND deleted = 0 AND status <> 3
+		ORDER BY created_at, id LIMIT 1`, mediaID).Scan(&answer); err != nil {
+		return Question{}, ErrNoRounds
+	}
+	others, err := g.activeUsers(ctx)
+	if err != nil {
+		return Question{}, err
+	}
+	decoys := make([]int, 0, len(others))
+	for _, u := range others {
+		if u != answer {
+			decoys = append(decoys, u)
+		}
+	}
+	ids := append([]int{answer}, g.pickFrom(ctx, decoys, g.optionCount()-1, nil)...)
+	if len(ids) < 2 {
+		return Question{}, ErrTooFewOptions
+	}
+	return g.insertQuestion(ctx, playerID, QWhoRequested, mediaID, 0, ids, []int{answer}, roundID)
 }
 
 func (g *Game) buildWhichWatched(ctx context.Context, playerID, roundID int) (Question, error) {

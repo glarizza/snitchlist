@@ -62,7 +62,8 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, game.ErrNoRounds) || errors.Is(err, game.ErrTooFewOptions) {
 			a.Log.Debug("no rounds available", "user", sess.UserID, "error", err)
-			a.renderFragment(w, "nomore.html", nil)
+			a.renderFragment(w, "nomore.html", map[string]string{
+				"Hint": noMaterialHint(a)})
 			return
 		}
 		a.Log.Error("new question", "error", err, "user", sess.UserID)
@@ -140,6 +141,8 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 	case game.QWhoDidntWatch:
 		v.Kind, v.Prompt = "players", "Who DIDN'T watch this?"
 		v.Negative = true
+	case game.QWhoRequested:
+		v.Kind, v.Prompt = "players", "Who asked for this?"
 	case game.QWhichWatched:
 		v.Kind = "titles"
 		var name string
@@ -533,4 +536,23 @@ func (a *App) fillHintMedia(r *http.Request, roundID int, view *hintView) {
 	}
 	view.HasAbout = view.Overview != "" || len(view.Cast) > 0 ||
 		view.Director != "" || len(view.Creators) > 0
+}
+
+// noMaterialHint explains, in source-aware terms, why the question pool is
+// empty: a deal runs dry until a source has synced material (spec 20261214
+// WS2 — Seerr-only, Tautulli-only, or both).
+func noMaterialHint(a *App) string {
+	switch {
+	case !a.SeerrConfigured && !a.WatchConfigured:
+		return "No media source is configured, so there is nothing to ask about yet."
+	case !a.SeerrConfigured:
+		return "This install asks about watches only (no Seerr configured): " +
+			"new rounds appear as Tautulli syncs watch history."
+	case !a.WatchConfigured:
+		return "This install asks about requests only (no Tautulli configured): " +
+			"new rounds appear as Seerr syncs requests."
+	default:
+		return "You have seen every eligible title for now. New watches or " +
+			"requests will bring more rounds."
+	}
 }

@@ -129,7 +129,8 @@ func TestPlayRequiresLogin(t *testing.T) {
 }
 
 func TestRoundFragmentAndAntiCheat(t *testing.T) {
-	app, _, _, token := gameWorld(t)
+	app, db, playerID, token := gameWorld(t)
+	forceMainType(t, db, playerID, "who_watched")
 	w := do(app, http.MethodPost, "/round", token, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST /round = %d: %s", w.Code, w.Body.String())
@@ -152,6 +153,7 @@ func TestRoundFragmentAndAntiCheat(t *testing.T) {
 
 func TestGuessFlowAndRevealWithBonus(t *testing.T) {
 	app, db, playerID, token := gameWorld(t)
+	forceMainType(t, db, playerID, "who_watched")
 	do(app, http.MethodPost, "/round", token, nil)
 	roundID, _, optionIDs, answerIDs := currentRound(t, db, playerID)
 
@@ -766,5 +768,25 @@ func TestTitleOptionsMarkersLegendHints(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("which_watched fragment missing %q:\n%s", want, body)
 		}
+	}
+}
+
+// forceMainType leaves exactly one main type with zero answered history so
+// the next deal is deterministic: the rotation serves least-used first.
+func forceMainType(t *testing.T, db *sql.DB, playerID int, keep string) {
+	t.Helper()
+	n := 0
+	for _, qt := range []string{"who_watched", "who_didnt_watch", "which_watched", "who_requested"} {
+		if qt == keep {
+			continue
+		}
+		if _, err := db.Exec(`INSERT INTO questions
+			(id, player_id, question_type, options, answer_ids, correct, points,
+			 created_at, answered_at)
+			VALUES (?, ?, ?, '[]', '[]', 1, 0, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+			9000+n, playerID, qt); err != nil {
+			t.Fatal(err)
+		}
+		n++
 	}
 }

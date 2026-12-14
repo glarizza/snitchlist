@@ -57,6 +57,9 @@ type App struct {
 	// SeerrConfigured is false on single-source (Tautulli-only) installs:
 	// login then anchors identities locally, gated by admin approval.
 	SeerrConfigured bool
+	// WatchConfigured mirrors config.HasTautulli for source-aware guidance
+	// copy when the question pool is empty (spec 20261214 WS2).
+	WatchConfigured bool
 	OptedOutCanPlay bool
 	// RequireApproval parks newly-synced users until an admin approves
 	// them (D20, default off).

@@ -21,6 +21,9 @@ type Config struct {
 	DataStartDate   time.Time // zero means "all history" (D18)
 	HasStartDate    bool
 	LogLevel        string
+	// HasSeerr / HasTautulli: complete source pairs (spec 20261214 WS2).
+	HasSeerr        bool
+	HasTautulli     bool
 	// Admin declaration is Plex-anchored (spec 20261214 WS1): usernames are
 	// matched case-insensitively; ids are the exact fallback.
 	AdminPlexUsernames []string
@@ -53,13 +56,7 @@ func load(getenv func(string) string) (Config, error) {
 	var errs []string
 
 	c.SeerrURL = strings.TrimSpace(getenv("SEERR_URL"))
-	if c.SeerrURL == "" {
-		errs = append(errs, "SEERR_URL is required")
-	}
 	c.SeerrAPIKey = strings.TrimSpace(getenv("SEERR_API_KEY"))
-	if c.SeerrAPIKey == "" {
-		errs = append(errs, "SEERR_API_KEY is required")
-	}
 
 	c.AppURL = strings.TrimSpace(getenv("APP_URL"))
 	c.DataDir = getenv("DATA_DIR")
@@ -192,6 +189,19 @@ func load(getenv func(string) string) (Config, error) {
 	// half-configured pair is almost certainly a typo — warn via error only
 	// if both are empty-but-present... keep it simple: require nothing here;
 	// watchsync.Configured gates the feature.
+
+	// Source flexibility (spec 20261214 WS2): the game runs on Seerr alone
+	// (request questions), Tautulli alone (watch questions), or both. At
+	// least one complete pair is required; a half-configured Seerr pair is
+	// a typo and stays an error.
+	c.HasSeerr = c.SeerrURL != "" && c.SeerrAPIKey != ""
+	c.HasTautulli = c.TautulliURL != "" && c.TautulliKey != ""
+	if (c.SeerrURL == "") != (c.SeerrAPIKey == "") {
+		errs = append(errs, "SEERR_URL and SEERR_API_KEY must be set together")
+	}
+	if !c.HasSeerr && !c.HasTautulli {
+		errs = append(errs, "at least one source is required: set both SEERR_URL+SEERR_API_KEY and/or both TAUTULLI_URL+TAUTULLI_API_KEY")
+	}
 
 	if len(errs) > 0 {
 		return Config{}, fmt.Errorf("invalid configuration: %s", strings.Join(errs, "; "))

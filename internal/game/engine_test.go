@@ -1463,3 +1463,119 @@ func TestCorrectRevealHidesOtherAnswers(t *testing.T) {
 		t.Errorf("wrong reveal names = %v, want the full answer set", res.Reveal.AnswerNames)
 	}
 }
+
+// --- source flexibility (spec 20261214 WS2) ---
+
+// seedRequests inserts live requests: requester requests media at increasing
+// timestamps so "first requester" is unambiguous.
+func seedRequests(t *testing.T, db *sql.DB, pairs []struct{ media, requester int }) {
+	t.Helper()
+	for i, p := range pairs {
+		if _, err := db.Exec(`INSERT INTO requests
+			(id, media_id, requested_by, status, is_4k, created_at, deleted, synced_at)
+			VALUES (?, ?, ?, 1, 0, ?, 0, '2026-12-11T00:00:00Z')`,
+			1000+i, p.media, p.requester,
+			time.Date(2026, 12, 1, 0, 0, i, 0, time.UTC).Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSeerrOnlyDealsRequestQuestions(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 4, 3) // no user_watched rows
+	seedRequests(t, db, []struct{ media, requester int }{
+		{1, 2}, {2, 3}, {3, 1},
+	})
+	g := newGame(t, db)
+	ctx := context.Background()
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			t.Fatalf("deal %d: %v", i, err)
+		}
+		if q.Type != QWhoRequested {
+			t.Fatalf("Seerr-only world dealt %q; want only request questions", q.Type)
+		}
+	}
+}
+
+func TestTautulliOnlyDealsWatchQuestions(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 4, 3) // watch facts, no requests
+	g := newGame(t, db)
+	ctx := context.Background()
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			t.Fatalf("deal %d: %v", i, err)
+		}
+		if q.Type == QWhoRequested {
+			t.Fatalf("Tautulli-only world dealt a request question")
+		}
+		switch q.Type {
+		case QWhoWatched, QWhichWatched, QWhoDidntWatch:
+		default:
+			t.Fatalf("unexpected type %q", q.Type)
+		}
+	}
+}
+
+func TestEmptyWorldHasNoMaterial(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 2, 1) // no facts, no requests
+	g := newGame(t, db)
+	ctx := context.Background()
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.NewQuestion(ctx, 1); !errors.Is(err, ErrNoRounds) {
+		t.Fatalf("err = %v, want ErrNoRounds", err)
+	}
+}
+
+func TestWhoRequestedAnswerIsFirstRequester(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 4, 2)
+	seedRequests(t, db, []struct{ media, requester int }{
+		{1, 2}, {1, 3}, {1, 4}, // user 2 asked first
+	})
+	g := newGame(t, db)
+	q := mustQuestion(t, g, 1, QWhoRequested)
+	if len(q.AnswerIDs) != 1 || q.AnswerIDs[0] != 2 {
+		t.Fatalf("answers = %v, want [2]", q.AnswerIDs)
+	}
+	found := false
+	for _, o := range q.Options {
+		if o.ID == 2 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("answer not among options")
+	}
+}
+
+// seedGameWorldUsersAndMovies seeds users and media only — the substrate a
+// single-source install has before its facts or requests land.
+func seedGameWorldUsersAndMovies(t *testing.T, db *sql.DB, users, movies int) {
+	t.Helper()
+	for u := 1; u <= users; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for m := 1; m <= movies; m++ {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', 'Movie ' || ?, 2020, '2026-12-11T00:00:00Z')`, m, 100+m, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
