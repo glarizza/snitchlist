@@ -1,7 +1,9 @@
 # Forensic logging & auth-flow hardening
 
-Status: **PROPOSED — awaiting owner approval 2026-12-14.** Not implemented.
-Owner instruction (verbatim): "I do want to know when someone tried to
+Status: **APPROVED by owner 2026-12-14** (direct instruction: "Let's go
+ahead with this forensic logging and auth hardening spec and implement it
+right now"). Shipped as v0.15.0. Owner instruction that motivated it
+(verbatim): "I do want to know when someone tried to
 authenticate but wasn't found in our users DB. I do wanna know the IP address
 of where requests are coming from. I just need to have enough forensic data
 to trace what happened in the event that we have attackers or an exploit or
