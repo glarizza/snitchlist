@@ -1,6 +1,6 @@
 // Package achievements is SnitchList's Hall of Fame: small, funny, derived
 // badges computed from round history. No storage in v1 — every badge is a
-// predicate over the rounds/matches tables, so old history can't drift from
+// predicate over the questions/rounds tables, so old history can't drift from
 // the definitions. (Owner idea, 2026-12-12: the leaderboard alone rewards
 // hours played; achievements add personality.)
 package achievements
@@ -13,7 +13,7 @@ import (
 
 // Achievement is one badge. Check reports whether the player has unlocked
 // it plus a progress line for the locked state (near-misses stay motivating:
-// "4/5 first-try matches — one more perfect match to go").
+// "4/5 first-try rounds — one more perfect round to go").
 type Achievement struct {
 	ID          string
 	Name        string
@@ -32,9 +32,9 @@ type Result struct {
 // All is the badge table, in display order.
 func All() []Achievement {
 	return []Achievement{
-		{ID: "perfect_match", Name: "Perfect Match", Emoji: "💎",
-			Description: "Every question in a match, correct on the first try.",
-			Check:       checkPerfectMatch},
+		{ID: "perfect_round", Name: "Perfect Round", Emoji: "💎",
+			Description: "Every question in a round, correct on the first try.",
+			Check:       checkPerfectRound},
 		{ID: "streak_legend", Name: "Streak Legend", Emoji: "🔥",
 			Description: "Ten questions correct on the first try, back to back.",
 			Check:       checkStreakLegend},
@@ -49,7 +49,7 @@ func All() []Achievement {
 				return checkTypeAccuracy(ctx, db, p, "movie", "movie")
 			}},
 		{ID: "purist", Name: "Purist", Emoji: "🧘",
-			Description: "Five matches finished without touching a hint.",
+			Description: "Five rounds finished without touching a hint.",
 			Check:       checkPurist},
 		{ID: "bonus_bandit", Name: "Bonus Bandit", Emoji: "🎁",
 			Description: "Ten bonus questions answered correctly.",
@@ -87,14 +87,14 @@ func Count(ctx context.Context, db *sql.DB, playerID int) int {
 
 // ------------------------------------------------------------------ checks ---
 
-func checkPerfectMatch(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
+func checkPerfectRound(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT COUNT(*),
 		       COALESCE(SUM(CASE WHEN correct = 1 AND attempts = 1 THEN 1 ELSE 0 END), 0)
-		FROM rounds
+		FROM questions
 		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
-		  AND match_id IN (SELECT id FROM matches WHERE player_id = ? AND ended_at IS NOT NULL)
-		GROUP BY match_id
+		  AND round_id IN (SELECT id FROM rounds WHERE player_id = ? AND ended_at IS NOT NULL)
+		GROUP BY round_id
 		HAVING COUNT(*) >= 3`, playerID, playerID)
 	if err != nil {
 		return false, ""
@@ -118,14 +118,14 @@ func checkPerfectMatch(ctx context.Context, db *sql.DB, playerID int) (bool, str
 		return true, ""
 	}
 	if bestN == 0 {
-		return false, "no finished matches yet"
+		return false, "no finished rounds yet"
 	}
-	return false, fmt.Sprintf("best match: %d/%d first-try — a perfect match needs all of them", bestFirst, bestN)
+	return false, fmt.Sprintf("best round: %d/%d first-try — a perfect round needs all of them", bestFirst, bestN)
 }
 
 func checkStreakLegend(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT correct, attempts FROM rounds
+		SELECT correct, attempts FROM questions
 		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
 		ORDER BY created_at, id`, playerID)
 	if err != nil {
@@ -157,7 +157,7 @@ func checkTypeAccuracy(ctx context.Context, db *sql.DB, playerID int, mediaType,
 	var n, correct int
 	err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*), COALESCE(SUM(CASE WHEN r.correct = 1 THEN 1 ELSE 0 END), 0)
-		FROM rounds r JOIN media m ON m.id = r.media_id
+		FROM questions r JOIN media m ON m.id = r.media_id
 		WHERE r.player_id = ? AND r.answered_at IS NOT NULL AND r.bonus_of IS NULL
 		  AND m.media_type = ?`, playerID, mediaType).Scan(&n, &correct)
 	if err != nil || n == 0 {
@@ -174,10 +174,10 @@ func checkPurist(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	var n int
 	err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM (
-			SELECT match_id FROM rounds
+			SELECT round_id FROM questions
 			WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
-			  AND match_id IS NOT NULL
-			GROUP BY match_id
+			  AND round_id IS NOT NULL
+			GROUP BY round_id
 			HAVING COALESCE(SUM(hint_used), 0) = 0
 		)`, playerID).Scan(&n)
 	if err != nil {
@@ -186,13 +186,13 @@ func checkPurist(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	if n >= 5 {
 		return true, ""
 	}
-	return false, fmt.Sprintf("%d hint-free matches (need 5)", n)
+	return false, fmt.Sprintf("%d hint-free rounds (need 5)", n)
 }
 
 func checkBonusBandit(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	var n int
 	err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM rounds
+		SELECT COUNT(*) FROM questions
 		WHERE player_id = ? AND bonus_of IS NOT NULL AND correct = 1`, playerID).Scan(&n)
 	if err != nil {
 		return false, ""
@@ -206,7 +206,7 @@ func checkBonusBandit(ctx context.Context, db *sql.DB, playerID int) (bool, stri
 func checkNightOwl(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	var n int
 	err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM rounds r
+		SELECT COUNT(*) FROM questions r
 		JOIN (SELECT media_id, MIN(first_watched_at) AS fw
 		      FROM user_watched WHERE first_watched_at IS NOT NULL
 		      GROUP BY media_id) uw ON uw.media_id = r.media_id
@@ -226,7 +226,7 @@ func checkSpeedReader(ctx context.Context, db *sql.DB, playerID int) (bool, stri
 	var n int
 	err := db.QueryRowContext(ctx, `
 		SELECT AVG(strftime('%s', answered_at) - strftime('%s', created_at)), COUNT(*)
-		FROM rounds
+		FROM questions
 		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
 		playerID).Scan(&avg, &n)
 	if err != nil || n == 0 || !avg.Valid {

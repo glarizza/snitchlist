@@ -56,8 +56,8 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
 		return
 	}
-	// DealQuestion decides between a question, the end-of-match recap, or
-	// a first-ever deal (which starts the first match).
+	// DealQuestion decides between a question, the end-of-round recap, or
+	// a first-ever deal (which starts the first round).
 	q, recap, err := a.Game.DealQuestion(r.Context(), sess.UserID)
 	if err != nil {
 		if errors.Is(err, game.ErrNoRounds) || errors.Is(err, game.ErrTooFewOptions) {
@@ -87,19 +87,19 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 	a.renderFragment(w, "round-players.html", view)
 }
 
-// handleMatchStart is the recap's "Play again": start a fresh match and
+// handleRoundStart is the recap's "Play again": start a fresh round and
 // deal its first question immediately (one click, no recap in between).
-func (a *App) handleMatchStart(w http.ResponseWriter, r *http.Request) {
+func (a *App) handleRoundStart(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
 	if f, err := a.loadFlags(sess); err == nil && a.blockedForOptOut(w, r, f) {
 		return
 	}
 	if !a.roundLimiter.allow(sess.UserID) {
-		a.Log.Warn("rate limited: match start", "user", sess.UserID)
+		a.Log.Warn("rate limited: round start", "user", sess.UserID)
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
 		return
 	}
-	if _, err := a.Game.StartMatch(r.Context(), sess.UserID); err != nil {
+	if _, err := a.Game.StartRound(r.Context(), sess.UserID); err != nil {
 		a.Log.Error("start match", "error", err, "user", sess.UserID)
 		http.Error(w, "could not start a match", http.StatusInternalServerError)
 		return
@@ -431,7 +431,7 @@ func (a *App) handleAbout(w http.ResponseWriter, r *http.Request) {
 	}
 	var mediaID int
 	err = a.DB.QueryRowContext(r.Context(),
-		`SELECT media_id FROM rounds WHERE id = ? AND player_id = ?`, roundID, sess.UserID).Scan(&mediaID)
+		`SELECT media_id FROM questions WHERE id = ? AND player_id = ?`, roundID, sess.UserID).Scan(&mediaID)
 	if err != nil {
 		http.Error(w, "round not found", http.StatusNotFound)
 		return
@@ -497,7 +497,7 @@ func (a *App) fetchOverview(ctx context.Context, tmdbID int, mediaType string) (
 func (a *App) fillHintMedia(r *http.Request, roundID int, view *hintView) {
 	var mediaID int
 	if err := a.DB.QueryRowContext(r.Context(),
-		`SELECT media_id FROM rounds WHERE id = ?`, roundID).Scan(&mediaID); err != nil {
+		`SELECT media_id FROM questions WHERE id = ?`, roundID).Scan(&mediaID); err != nil {
 		return
 	}
 	var (

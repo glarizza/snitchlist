@@ -28,32 +28,32 @@ func seedUser(t *testing.T, db *sql.DB, id int) {
 	}
 }
 
-// seedMatch inserts an ended match for the player.
-func seedMatch(t *testing.T, db *sql.DB, id, player int) {
+// seedRound inserts an ended match for the player.
+func seedRound(t *testing.T, db *sql.DB, id, player int) {
 	t.Helper()
-	if _, err := db.Exec(`INSERT INTO matches (id, player_id, started_at, ended_at)
+	if _, err := db.Exec(`INSERT INTO rounds (id, player_id, started_at, ended_at)
 		VALUES (?, ?, '2026-12-12T00:00:00Z', '2026-12-12T01:00:00Z')`, id, player); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// seedRound inserts one finalized main round.
-func seedRound(t *testing.T, db *sql.DB, id, player int, qt string,
-	matchID any, mediaID any, correct, attempts, hint, pts int,
+// seedQuestion inserts one finalized main question.
+func seedQuestion(t *testing.T, db *sql.DB, id, player int, qt string,
+	roundID any, mediaID any, correct, attempts, hint, pts int,
 	created, answered string) {
 	t.Helper()
-	if _, err := db.Exec(`INSERT INTO rounds
+	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, question_type, media_id, options, answer_ids, correct, attempts,
-		 hint_used, points, created_at, answered_at, match_id)
+		 hint_used, points, created_at, answered_at, round_id)
 		VALUES (?, ?, ?, NULLIF(?,0), '[]', '[]', ?, ?, ?, ?, ?, ?, NULLIF(?,0))`,
-		id, player, qt, mediaID, correct, attempts, hint, pts, created, answered, matchID); err != nil {
+		id, player, qt, mediaID, correct, attempts, hint, pts, created, answered, roundID); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func seedBonus(t *testing.T, db *sql.DB, id, player, mainID, correct int) {
 	t.Helper()
-	if _, err := db.Exec(`INSERT INTO rounds
+	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, question_type, options, answer_ids, bonus_of, correct, attempts,
 		 created_at, answered_at)
 		VALUES (?, ?, 'bonus_requested', '[]', '[]', ?, ?, 1,
@@ -77,28 +77,28 @@ func check(t *testing.T, db *sql.DB, id string, player int) (bool, string) {
 func TestPerfectMatch(t *testing.T) {
 	db := testDB(t)
 	seedUser(t, db, 1)
-	seedMatch(t, db, 1, 1)
+	seedRound(t, db, 1, 1)
 	for i := 0; i < 5; i++ {
-		seedRound(t, db, 100+i, 1, "who_watched", 1, nil, 1, 1, 0, 100,
+		seedQuestion(t, db, 100+i, 1, "who_watched", 1, nil, 1, 1, 0, 100,
 			"2026-12-12T00:00:0"+string(rune('0'+i))+"Z", "2026-12-12T00:00:30Z")
 	}
-	unlocked, _ := check(t, db, "perfect_match", 1)
+	unlocked, _ := check(t, db, "perfect_round", 1)
 	if !unlocked {
 		t.Error("5/5 first-try match should unlock Perfect Match")
 	}
 
 	db2 := testDB(t)
 	seedUser(t, db2, 1)
-	seedMatch(t, db2, 1, 1)
+	seedRound(t, db2, 1, 1)
 	for i := 0; i < 5; i++ {
 		correct := 1
 		if i == 4 {
 			correct = 0
 		}
-		seedRound(t, db2, 100+i, 1, "who_watched", 1, nil, correct, 1, 0, 100,
+		seedQuestion(t, db2, 100+i, 1, "who_watched", 1, nil, correct, 1, 0, 100,
 			"2026-12-12T00:00:0"+string(rune('0'+i))+"Z", "2026-12-12T00:00:30Z")
 	}
-	unlocked, progress := check(t, db2, "perfect_match", 1)
+	unlocked, progress := check(t, db2, "perfect_round", 1)
 	if unlocked {
 		t.Error("4/5 match should not unlock Perfect Match")
 	}
@@ -111,7 +111,7 @@ func TestStreakLegend(t *testing.T) {
 	db := testDB(t)
 	seedUser(t, db, 1)
 	for i := 0; i < 10; i++ {
-		seedRound(t, db, 100+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
+		seedQuestion(t, db, 100+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
 			"2026-12-12T00:00:0"+string(rune('0'+i))+"Z", "2026-12-12T00:00:30Z")
 	}
 	unlocked, _ := check(t, db, "streak_legend", 1)
@@ -122,7 +122,7 @@ func TestStreakLegend(t *testing.T) {
 	db2 := testDB(t)
 	seedUser(t, db2, 1)
 	for i := 0; i < 9; i++ {
-		seedRound(t, db2, 100+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
+		seedQuestion(t, db2, 100+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
 			"2026-12-12T00:00:0"+string(rune('0'+i))+"Z", "2026-12-12T00:00:30Z")
 	}
 	unlocked, progress := check(t, db2, "streak_legend", 1)
@@ -146,7 +146,7 @@ func TestTypeAccuracy(t *testing.T) {
 		if m == 10 {
 			correct = 0 // 9/10 = 90%
 		}
-		seedRound(t, db, 100+m, 1, "who_watched", nil, m, correct, 1, 0, 100,
+		seedQuestion(t, db, 100+m, 1, "who_watched", nil, m, correct, 1, 0, 100,
 			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z")
 	}
 	unlocked, _ := check(t, db, "tv_tenacious", 1)
@@ -166,8 +166,8 @@ func TestPurist(t *testing.T) {
 	db := testDB(t)
 	seedUser(t, db, 1)
 	for m := 1; m <= 5; m++ {
-		seedMatch(t, db, m, 1)
-		seedRound(t, db, 100+m, 1, "who_watched", m, nil, 1, 1, 0, 100,
+		seedRound(t, db, m, 1)
+		seedQuestion(t, db, 100+m, 1, "who_watched", m, nil, 1, 1, 0, 100,
 			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z")
 	}
 	unlocked, _ := check(t, db, "purist", 1)
@@ -178,12 +178,12 @@ func TestPurist(t *testing.T) {
 	db2 := testDB(t)
 	seedUser(t, db2, 1)
 	for m := 1; m <= 5; m++ {
-		seedMatch(t, db2, m, 1)
+		seedRound(t, db2, m, 1)
 		hint := 0
 		if m == 5 {
 			hint = 1
 		}
-		seedRound(t, db2, 100+m, 1, "who_watched", m, nil, 1, 1, hint, 100,
+		seedQuestion(t, db2, 100+m, 1, "who_watched", m, nil, 1, 1, hint, 100,
 			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z")
 	}
 	unlocked, progress := check(t, db2, "purist", 1)
@@ -199,7 +199,7 @@ func TestBonusBandit(t *testing.T) {
 	db := testDB(t)
 	seedUser(t, db, 1)
 	for i := 0; i < 10; i++ {
-		seedRound(t, db, 10+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
+		seedQuestion(t, db, 10+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
 			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z")
 		seedBonus(t, db, 200+i, 1, 10+i, 1)
 	}
@@ -222,7 +222,7 @@ func TestNightOwl(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		seedRound(t, db, 100+i, 1, "who_watched", nil, 1, 1, 1, 0, 100,
+		seedQuestion(t, db, 100+i, 1, "who_watched", nil, 1, 1, 1, 0, 100,
 			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z")
 	}
 	unlocked, _ := check(t, db, "night_owl", 1)
@@ -243,7 +243,7 @@ func TestNightOwl(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		seedRound(t, db2, 100+i, 1, "who_watched", nil, 1, 1, 1, 0, 100,
+		seedQuestion(t, db2, 100+i, 1, "who_watched", nil, 1, 1, 1, 0, 100,
 			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z")
 	}
 	unlocked, _ = check(t, db2, "night_owl", 1)
@@ -256,7 +256,7 @@ func TestSpeedReader(t *testing.T) {
 	db := testDB(t)
 	seedUser(t, db, 1)
 	for i := 0; i < 10; i++ {
-		seedRound(t, db, 100+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
+		seedQuestion(t, db, 100+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
 			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z") // 30s each
 	}
 	unlocked, _ := check(t, db, "speed_reader", 1)
@@ -267,7 +267,7 @@ func TestSpeedReader(t *testing.T) {
 	db2 := testDB(t)
 	seedUser(t, db2, 1)
 	for i := 0; i < 10; i++ {
-		seedRound(t, db2, 100+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
+		seedQuestion(t, db2, 100+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
 			"2026-12-12T00:00:00Z", "2026-12-12T00:05:00Z") // 300s each
 	}
 	unlocked, progress := check(t, db2, "speed_reader", 1)

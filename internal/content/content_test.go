@@ -49,7 +49,7 @@ func TestPickDeterministicAndGated(t *testing.T) {
 		}
 	}
 	if seen["bonus"] {
-		t.Error("MinMatches=2 tip leaked into a 1-match pool")
+		t.Error("MinRounds=2 tip leaked into a 1-match pool")
 	}
 	if !seen["hints"] || !seen["chips"] {
 		t.Errorf("onboarding tips missing from 1-match pool: %v", seen)

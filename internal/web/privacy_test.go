@@ -310,7 +310,7 @@ func TestPrivacyNoLeaksAfterOptOut(t *testing.T) {
 		// newest unanswered round's answer set server-side, guess it.
 		var roundID int
 		var ansJSON string
-		err := app.DB.QueryRow(`SELECT id, answer_ids FROM rounds
+		err := app.DB.QueryRow(`SELECT id, answer_ids FROM questions
 			WHERE player_id = ? AND answered_at IS NULL ORDER BY id DESC LIMIT 1`,
 			bobID).Scan(&roundID, &ansJSON)
 		if err != nil {

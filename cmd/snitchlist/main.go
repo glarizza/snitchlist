@@ -113,7 +113,7 @@ func run() error {
 	}
 	plexSvc.ClientIdentifier = app.ClientID()
 	app.Game = &game.Game{DB: db, Options: cfg.RoundOptions, GuessesPerRound: cfg.GuessesPerRound,
-		MatchQuestions: cfg.MatchQuestions}
+		RoundQuestions: cfg.RoundQuestions}
 	app.Seerr = client
 	app.Privacy = &privacy.Service{DB: db}
 	app.AdminSeerrIDs = cfg.AdminSeerrIDs

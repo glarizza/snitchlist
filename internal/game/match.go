@@ -11,19 +11,19 @@ import (
 	"github.com/glarizza/snitchlist/internal/content"
 )
 
-// ErrMatchComplete is returned by NewQuestion when the player's latest match
+// ErrRoundComplete is returned by NewQuestion when the player's latest match
 // has ended and no open match exists: the web layer renders the recap
-// instead of a question. "Play again" starts a fresh match via StartMatch.
-var ErrMatchComplete = errors.New("match complete")
+// instead of a question. "Play again" starts a fresh match via StartRound.
+var ErrRoundComplete = errors.New("match complete")
 
 // ---------------------------------------------------------------- lifecycle --
 
-// StartMatch returns the player's open match, creating one if needed.
+// StartRound returns the player's open match, creating one if needed.
 // Idempotent: repeated calls return the same match id.
-func (g *Game) StartMatch(ctx context.Context, playerID int) (int, error) {
+func (g *Game) StartRound(ctx context.Context, playerID int) (int, error) {
 	var id int
 	err := g.DB.QueryRowContext(ctx, `
-		SELECT id FROM matches
+		SELECT id FROM rounds
 		WHERE player_id = ? AND ended_at IS NULL
 		ORDER BY id DESC LIMIT 1`, playerID).Scan(&id)
 	if err == nil {
@@ -33,7 +33,7 @@ func (g *Game) StartMatch(ctx context.Context, playerID int) (int, error) {
 		return 0, err
 	}
 	res, err := g.DB.ExecContext(ctx,
-		`INSERT INTO matches (player_id, started_at) VALUES (?, ?)`,
+		`INSERT INTO rounds (player_id, started_at) VALUES (?, ?)`,
 		playerID, g.now().Format(time.RFC3339Nano))
 	if err != nil {
 		return 0, err
@@ -49,30 +49,30 @@ func (g *Game) StartMatch(ctx context.Context, playerID int) (int, error) {
 //
 // The continue-vs-recap decision lives HERE, not in the handler: a handler
 // that blindly started matches would paper over finished ones and the recap
-// would never surface. "Play again" goes through StartMatch explicitly
-// (POST /match/start), which is what distinguishes it from this path.
+// would never surface. "Play again" goes through StartRound explicitly
+// (POST /round/start), which is what distinguishes it from this path.
 func (g *Game) DealQuestion(ctx context.Context, playerID int) (Question, *Recap, error) {
 	q, err := g.NewQuestion(ctx, playerID)
 	if err == nil {
 		return q, nil, nil
 	}
-	if !errors.Is(err, ErrMatchComplete) {
+	if !errors.Is(err, ErrRoundComplete) {
 		return Question{}, nil, err
 	}
 	var matches int
 	if err := g.DB.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM matches WHERE player_id = ?`, playerID).Scan(&matches); err != nil {
+		`SELECT COUNT(*) FROM rounds WHERE player_id = ?`, playerID).Scan(&matches); err != nil {
 		return Question{}, nil, err
 	}
 	if matches > 0 {
-		r, err := g.MatchRecap(ctx, playerID)
+		r, err := g.RoundRecap(ctx, playerID)
 		if err != nil {
 			return Question{}, nil, err
 		}
 		return Question{}, &r, nil
 	}
 	// First-ever deal: start the first match, then deal into it.
-	if _, err := g.StartMatch(ctx, playerID); err != nil {
+	if _, err := g.StartRound(ctx, playerID); err != nil {
 		return Question{}, nil, err
 	}
 	q, err = g.NewQuestion(ctx, playerID)
@@ -82,11 +82,11 @@ func (g *Game) DealQuestion(ctx context.Context, playerID int) (Question, *Recap
 	return q, nil, nil
 }
 
-// openMatchID returns the player's open (not-yet-ended) match, if any.
-func (g *Game) openMatchID(ctx context.Context, playerID int) (int, bool, error) {
+// openRoundID returns the player's open (not-yet-ended) match, if any.
+func (g *Game) openRoundID(ctx context.Context, playerID int) (int, bool, error) {
 	var id int
 	err := g.DB.QueryRowContext(ctx, `
-		SELECT id FROM matches
+		SELECT id FROM rounds
 		WHERE player_id = ? AND ended_at IS NULL
 		ORDER BY id DESC LIMIT 1`, playerID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -98,65 +98,65 @@ func (g *Game) openMatchID(ctx context.Context, playerID int) (int, bool, error)
 	return id, true, nil
 }
 
-// matchLen is the number of MAIN questions per match. Bonus rounds ride
+// roundLen is the number of MAIN questions per match. Bonus rounds ride
 // along with their main round and never consume a slot.
-func (g *Game) matchLen() int {
-	if g.MatchQuestions < 3 {
+func (g *Game) roundLen() int {
+	if g.RoundQuestions < 3 {
 		return 5
 	}
-	if g.MatchQuestions > 1000 {
+	if g.RoundQuestions > 1000 {
 		return 1000
 	}
-	return g.MatchQuestions
+	return g.RoundQuestions
 }
 
-// endMatchIfNeeded closes the match once its target number of main rounds
+// endRoundIfNeeded closes the match once its target number of main rounds
 // is finalized. Called after every finalizing guess.
-func (g *Game) endMatchIfNeeded(ctx context.Context, matchID int) error {
-	if matchID == 0 {
+func (g *Game) endRoundIfNeeded(ctx context.Context, roundID int) error {
+	if roundID == 0 {
 		return nil
 	}
 	var done int
 	err := g.DB.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM rounds
-		WHERE match_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
-		matchID).Scan(&done)
+		SELECT COUNT(*) FROM questions
+		WHERE round_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+		roundID).Scan(&done)
 	if err != nil {
 		return err
 	}
-	if done < g.matchLen() {
+	if done < g.roundLen() {
 		return nil
 	}
 	_, err = g.DB.ExecContext(ctx,
-		`UPDATE matches SET ended_at = ? WHERE id = ? AND ended_at IS NULL`,
-		g.now().Format(time.RFC3339Nano), matchID)
+		`UPDATE rounds SET ended_at = ? WHERE id = ? AND ended_at IS NULL`,
+		g.now().Format(time.RFC3339Nano), roundID)
 	return err
 }
 
-// matchOfRound returns the match a round belongs to (0 when untagged).
-func (g *Game) matchOfRound(ctx context.Context, roundID int) int {
+// roundOfQuestion returns the round a question belongs to (0 when untagged).
+func (g *Game) roundOfQuestion(ctx context.Context, questionID int) int {
 	var m sql.NullInt64
 	_ = g.DB.QueryRowContext(ctx,
-		`SELECT match_id FROM rounds WHERE id = ?`, roundID).Scan(&m)
+		`SELECT round_id FROM questions WHERE id = ?`, questionID).Scan(&m)
 	if !m.Valid {
 		return 0
 	}
 	return int(m.Int64)
 }
 
-// endMatchForRound closes the player's match if the given round belonged to
-// one and its finalization hit the target.
-func (g *Game) endMatchForRound(ctx context.Context, roundID int) error {
-	var matchID sql.NullInt64
+// endRoundForQuestion closes the player's round if the given question belonged
+// to one and its finalization hit the target.
+func (g *Game) endRoundForQuestion(ctx context.Context, questionID int) error {
+	var roundID sql.NullInt64
 	err := g.DB.QueryRowContext(ctx,
-		`SELECT match_id FROM rounds WHERE id = ?`, roundID).Scan(&matchID)
+		`SELECT round_id FROM questions WHERE id = ?`, questionID).Scan(&roundID)
 	if err != nil {
 		return err
 	}
-	if !matchID.Valid {
+	if !roundID.Valid {
 		return nil
 	}
-	return g.endMatchIfNeeded(ctx, int(matchID.Int64))
+	return g.endRoundIfNeeded(ctx, int(roundID.Int64))
 }
 
 // ------------------------------------------------------------------- recap ---
@@ -166,9 +166,9 @@ func (g *Game) endMatchForRound(ctx context.Context, roundID int) error {
 // display name from the content registry.
 type RecapTypeRow struct {
 	Type, Slug, Label       string
-	MatchCorrect, MatchTotal int
+	RoundCorrect, RoundTotal int
 	AllCorrect, AllTotal     int
-	MatchPct, AllPct         int
+	RoundPct, AllPct         int
 }
 
 // CareerTypeRow is all-time accuracy for one question type.
@@ -181,7 +181,7 @@ type CareerTypeRow struct {
 // Career aggregates a player's finished matches and all finalized main
 // rounds (every match plus legacy untagged rounds).
 type Career struct {
-	Matches, Points, BestStreak int
+	Rounds, Points, BestStreak int
 	// All-time counts drive the recap's big count-first tiles; the
 	// percentages are precomputed for the template (no arithmetic there).
 	Asked, Correct, Missed, FirstTry              int
@@ -198,7 +198,7 @@ type RecapPeer struct {
 // Recap is everything the end-of-match screen shows.
 type Recap struct {
 	MatchID, Target         int
-	MatchNumber             int // this match's ordinal for the player
+	RoundNumber             int // this match's ordinal for the player
 	Points, Correct, Total  int
 	FirstTry, BestStreak    int
 	Hints                   int
@@ -214,25 +214,25 @@ var recapTypeOrder = []string{QWhoWatched, QWhoDidntWatch, QWhichWatched}
 // typeName delegates to the content registry (Seen / Missed / Which?).
 var typeName = content.TypeName
 
-// MatchRecap builds the recap for the player's most recent ENDED match.
-func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
-	var matchID int
+// RoundRecap builds the recap for the player's most recent ENDED match.
+func (g *Game) RoundRecap(ctx context.Context, playerID int) (Recap, error) {
+	var roundID int
 	err := g.DB.QueryRowContext(ctx, `
-		SELECT id FROM matches
+		SELECT id FROM rounds
 		WHERE player_id = ? AND ended_at IS NOT NULL
-		ORDER BY id DESC LIMIT 1`, playerID).Scan(&matchID)
+		ORDER BY id DESC LIMIT 1`, playerID).Scan(&roundID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Recap{}, ErrMatchComplete
+		return Recap{}, ErrRoundComplete
 	}
 	if err != nil {
 		return Recap{}, err
 	}
-	r := Recap{MatchID: matchID, Target: g.matchLen()}
+	r := Recap{MatchID: roundID, Target: g.roundLen()}
 
 	// Match ordinal: how many of the player's matches exist up to this one.
 	if err := g.DB.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM matches WHERE player_id = ? AND id <= ?`,
-		playerID, matchID).Scan(&r.MatchNumber); err != nil {
+		SELECT COUNT(*) FROM rounds WHERE player_id = ? AND id <= ?`,
+		playerID, roundID).Scan(&r.RoundNumber); err != nil {
 		return Recap{}, err
 	}
 
@@ -243,9 +243,9 @@ func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
 		       COALESCE(SUM(points), 0),
 		       COALESCE(SUM(CASE WHEN correct = 1 AND attempts = 1 THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(hint_used), 0)
-		FROM rounds
-		WHERE match_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
-		matchID).Scan(&r.Total, &r.Correct, &r.Points, &r.FirstTry, &r.Hints)
+		FROM questions
+		WHERE round_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+		roundID).Scan(&r.Total, &r.Correct, &r.Points, &r.FirstTry, &r.Hints)
 	if err != nil {
 		return Recap{}, err
 	}
@@ -253,9 +253,9 @@ func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
 	// Best first-try streak: longest run of consecutive finalized main
 	// rounds (created_at order) that were correct on the first attempt.
 	rows, err := g.DB.QueryContext(ctx, `
-		SELECT correct, attempts FROM rounds
-		WHERE match_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
-		ORDER BY created_at, id`, matchID)
+		SELECT correct, attempts FROM questions
+		WHERE round_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
+		ORDER BY created_at, id`, roundID)
 	if err != nil {
 		return Recap{}, err
 	}
@@ -288,23 +288,23 @@ func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
 		if err := g.DB.QueryRowContext(ctx, `
 			SELECT COUNT(*),
 			       COALESCE(SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END), 0)
-			FROM rounds
-			WHERE match_id = ? AND question_type = ?
+			FROM questions
+			WHERE round_id = ? AND question_type = ?
 			  AND answered_at IS NOT NULL AND bonus_of IS NULL`,
-			matchID, qt).Scan(&row.MatchTotal, &row.MatchCorrect); err != nil {
+			roundID, qt).Scan(&row.RoundTotal, &row.RoundCorrect); err != nil {
 			return Recap{}, err
 		}
 		if err := g.DB.QueryRowContext(ctx, `
 			SELECT COUNT(*),
 			       COALESCE(SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END), 0)
-			FROM rounds
+			FROM questions
 			WHERE player_id = ? AND question_type = ?
 			  AND answered_at IS NOT NULL AND bonus_of IS NULL`,
 			playerID, qt).Scan(&row.AllTotal, &row.AllCorrect); err != nil {
 			return Recap{}, err
 		}
-		if row.MatchTotal > 0 {
-			row.MatchPct = int(math.Round(100 * float64(row.MatchCorrect) / float64(row.MatchTotal)))
+		if row.RoundTotal > 0 {
+			row.RoundPct = int(math.Round(100 * float64(row.RoundCorrect) / float64(row.RoundTotal)))
 		}
 		if row.AllTotal > 0 {
 			row.AllPct = int(math.Round(100 * float64(row.AllCorrect) / float64(row.AllTotal)))
@@ -343,7 +343,7 @@ func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
 
 	// "Did you know?": deterministic per match so a reload shows the same
 	// item. Early matches lean on onboarding tips (content registry).
-	r.Fact = g.didYouKnow(ctx, matchID, r.Career.Matches)
+	r.Fact = g.didYouKnow(ctx, roundID, r.Career.Rounds)
 	return r, nil
 }
 
@@ -352,20 +352,20 @@ func (g *Game) MatchRecap(ctx context.Context, playerID int) (Recap, error) {
 func (g *Game) career(ctx context.Context, playerID int) (Career, error) {
 	c := Career{}
 	if err := g.DB.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM matches WHERE player_id = ?`, playerID).Scan(&c.Matches); err != nil {
+		`SELECT COUNT(*) FROM rounds WHERE player_id = ?`, playerID).Scan(&c.Rounds); err != nil {
 		return Career{}, err
 	}
 	// Career points sum the player's finalized MAIN rounds (matches have no
 	// points of their own).
 	if err := g.DB.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(points), 0) FROM rounds
+		SELECT COALESCE(SUM(points), 0) FROM questions
 		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
 		playerID).Scan(&c.Points); err != nil {
 		return Career{}, err
 	}
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT question_type, correct, attempts
-		FROM rounds
+		FROM questions
 		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
 		ORDER BY created_at, id`, playerID)
 	if err != nil {
@@ -414,8 +414,8 @@ func (g *Game) career(ctx context.Context, playerID int) (Career, error) {
 		c.MissedPct = 100 - c.CorrectPct
 		c.FirstTryPct = int(math.Round(100 * float64(firstTryN) / float64(asked)))
 	}
-	if c.Matches > 0 {
-		c.AvgPoints = c.Points / c.Matches
+	if c.Rounds > 0 {
+		c.AvgPoints = c.Points / c.Rounds
 	}
 	for _, qt := range recapTypeOrder {
 		a := byType[qt]
@@ -444,7 +444,7 @@ func (g *Game) closestPeer(ctx context.Context, playerID int) (*RecapPeer, strin
 		rows, err := g.DB.QueryContext(ctx, `
 			SELECT question_type, COUNT(*),
 			       COALESCE(SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END), 0)
-			FROM rounds
+			FROM questions
 			WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
 			GROUP BY question_type`, uid)
 		if err != nil {
@@ -547,8 +547,8 @@ func (g *Game) closestPeer(ctx context.Context, playerID int) (*RecapPeer, strin
 // match id (so a recap reload shows the same item). Tips gate on the
 // player's match count; facts the data cannot support fall back to a
 // friendly line.
-func (g *Game) didYouKnow(ctx context.Context, matchID, matches int) string {
-	fact, tip, kind := content.Pick(matchID, matches)
+func (g *Game) didYouKnow(ctx context.Context, roundID, matches int) string {
+	fact, tip, kind := content.Pick(roundID, matches)
 	switch kind {
 	case content.ItemTip:
 		return tip.Text

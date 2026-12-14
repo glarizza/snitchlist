@@ -73,15 +73,15 @@ func (s *Service) OptOut(ctx context.Context, actorID, targetID int, detail stri
 	// deleted FIRST: bonus_of is a self-FK, and a bonus that never mentions
 	// the user must not outlive its (deleted) main round.
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM rounds WHERE bonus_of IN (
-			SELECT id FROM rounds WHERE
+		DELETE FROM questions WHERE bonus_of IN (
+			SELECT id FROM questions WHERE
 			  EXISTS (SELECT 1 FROM json_each(answer_ids) WHERE value = ?)
 			  OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?))`,
 		targetID, targetID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM rounds WHERE
+		DELETE FROM questions WHERE
 		  EXISTS (SELECT 1 FROM json_each(answer_ids) WHERE value = ?)
 		  OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?)`,
 		targetID, targetID); err != nil {
@@ -93,15 +93,15 @@ func (s *Service) OptOut(ctx context.Context, actorID, targetID int, detail stri
 		`DELETE FROM user_watched WHERE user_id = ?`, targetID); err != nil {
 		return err
 	}
-	// Matches are the opted-out user's gameplay record. Detach any surviving
-	// rounds (match_id FK) before removing the matches themselves.
+	// Rounds are the opted-out user's gameplay record. Detach any surviving
+	// questions (round_id FK) before removing the rounds themselves.
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE rounds SET match_id = NULL
-		WHERE match_id IN (SELECT id FROM matches WHERE player_id = ?)`, targetID); err != nil {
+		UPDATE questions SET round_id = NULL
+		WHERE round_id IN (SELECT id FROM rounds WHERE player_id = ?)`, targetID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM matches WHERE player_id = ?`, targetID); err != nil {
+		`DELETE FROM rounds WHERE player_id = ?`, targetID); err != nil {
 		return err
 	}
 	if err := s.audit(ctx, tx, actorID, "opt_out", fmt.Sprint(targetID), detail); err != nil {
@@ -147,14 +147,14 @@ func (s *Service) HideMedia(ctx context.Context, actorID, mediaID int, scope, de
 	// Bonus rows first (bonus_of self-FK): a U1 bonus may not mention the
 	// hidden title yet must not outlive the hidden title's main round.
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM rounds WHERE bonus_of IN (
-			SELECT id FROM rounds WHERE media_id = ?
+		DELETE FROM questions WHERE bonus_of IN (
+			SELECT id FROM questions WHERE media_id = ?
 			   OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?))`,
 		mediaID, mediaID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM rounds WHERE media_id = ?
+		DELETE FROM questions WHERE media_id = ?
 		   OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?)`,
 		mediaID, mediaID); err != nil {
 		return err
@@ -257,7 +257,7 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 		return nil, err
 	}
 
-	type roundExport struct {
+	type questionExport struct {
 		Question  string `json:"question_type"`
 		Title     string `json:"title"`
 		MediaType string `json:"media_type"`
@@ -274,15 +274,15 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 		                           FROM users WHERE id = r.guessed_id), '')
 		       END,
 		       r.correct, r.points, r.created_at
-		FROM rounds r LEFT JOIN media m ON m.id = r.media_id
+		FROM questions r LEFT JOIN media m ON m.id = r.media_id
 		WHERE r.player_id = ?
 		ORDER BY r.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
-	var rounds []roundExport
+	var questions []questionExport
 	for qrows.Next() {
-		var e roundExport
+		var e questionExport
 		var correct, points sql.NullInt64
 		if err := qrows.Scan(&e.Question, &e.Title, &e.MediaType,
 			&e.Guessed, &correct, &points, &e.CreatedAt); err != nil {
@@ -297,30 +297,30 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 			v := int(points.Int64)
 			e.Points = &v
 		}
-		rounds = append(rounds, e)
+		questions = append(questions, e)
 	}
 	qrows.Close()
 	if err := qrows.Err(); err != nil {
 		return nil, err
 	}
 
-	// Matches (gameplay record; parity with rounds).
+	// Questions (gameplay record; parity with questions).
 	mrows, err := s.DB.QueryContext(ctx, `
 		SELECT id, started_at, COALESCE(ended_at, '')
-		FROM matches
+		FROM rounds
 		WHERE player_id = ?
 		ORDER BY id`, userID)
 	if err != nil {
 		return nil, err
 	}
-	var matches []matchExport
+	var rounds []roundExport
 	for mrows.Next() {
-		var e matchExport
+		var e roundExport
 		if err := mrows.Scan(&e.ID, &e.Started, &e.Ended); err != nil {
 			mrows.Close()
 			return nil, err
 		}
-		matches = append(matches, e)
+		rounds = append(rounds, e)
 	}
 	mrows.Close()
 	if err := mrows.Err(); err != nil {
@@ -382,14 +382,14 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 			"last_login_at":          lastLogin,
 		},
 		"requests": requests,
-		"rounds":   rounds,
-		"matches":  matches,
+		"questions": questions,
+		"rounds":    rounds,
 		"watched":  watched,
 	}, nil
 }
 
-// matchExport is one exported match: when it started and (if finished) ended.
-type matchExport struct {
+// roundExport is one exported round: when it started and (if finished) ended.
+type roundExport struct {
 	ID     int    `json:"id"`
 	Started string `json:"started_at"`
 	Ended   string `json:"ended_at,omitempty"`
@@ -418,8 +418,8 @@ func (s *Service) DeleteMyData(ctx context.Context, userID int, detail string) e
 		return err
 	}
 	for _, q := range []string{
+		`DELETE FROM questions WHERE player_id = ?`,
 		`DELETE FROM rounds WHERE player_id = ?`,
-		`DELETE FROM matches WHERE player_id = ?`,
 		`DELETE FROM sessions WHERE user_id = ?`,
 		`DELETE FROM user_watched WHERE user_id = ?`,
 		`UPDATE users SET notice_ack_at = NULL WHERE id = ?`,
@@ -434,7 +434,7 @@ func (s *Service) DeleteMyData(ctx context.Context, userID int, detail string) e
 	return tx.Commit()
 }
 
-// ResetGameHistory clears question history — rounds and matches — so the
+// ResetGameHistory clears question history — questions and rounds — so the
 // game forgets what it asked and what it has shown each player (fresh
 // playtests stop being restricted by coverage). Everything else survives:
 // users (with their display-name overrides), media, requests, and the watch
@@ -451,21 +451,21 @@ func (s *Service) ResetGameHistory(ctx context.Context, actorID int, userID int,
 			return err
 		}
 	}
-	// Rounds first: they reference matches (match_id FK).
+	// Questions first: they reference rounds (round_id FK).
 	if userID != 0 {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM questions WHERE player_id = ?`, userID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM rounds WHERE player_id = ?`, userID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM matches WHERE player_id = ?`, userID); err != nil {
-			return err
-		}
 	} else {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM rounds`); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM questions`); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM matches`); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM rounds`); err != nil {
 			return err
 		}
 	}

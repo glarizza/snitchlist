@@ -117,7 +117,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /auth/callback", a.limitIP(a.AuthLimiter, a.handlePlexCallback))
 	mux.HandleFunc("POST /auth/logout", a.handleLogout)
 	mux.HandleFunc("GET /play", a.requireSession(a.handlePlay))
-	mux.HandleFunc("POST /match/start", a.requireSession(a.handleMatchStart))
+	mux.HandleFunc("POST /round/start", a.requireSession(a.handleRoundStart))
 	mux.HandleFunc("GET /achievements", a.requireSession(a.handleAchievements))
 	mux.HandleFunc("POST /round", a.requireSession(a.handleRound))
 	mux.HandleFunc("GET /notice", a.requireSession(a.handleNotice))
@@ -236,9 +236,9 @@ func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID, err := a.matchUser(r.Context(), plexUser.ID)
+	userID, err := a.roundUser(r.Context(), plexUser.ID)
 	if err != nil {
-		a.Log.Error("match user", "error", err)
+		a.Log.Error("round user", "error", err)
 		http.Error(w, "could not complete login", http.StatusInternalServerError)
 		return
 	}
@@ -295,8 +295,8 @@ func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-// matchUser maps a Plex ID to an active Seerr user ID; 0 means no match.
-func (a *App) matchUser(ctx context.Context, plexID int64) (int, error) {
+// roundUser maps a Plex ID to an active Seerr user ID; 0 means no match.
+func (a *App) roundUser(ctx context.Context, plexID int64) (int, error) {
 	var id int
 	err := a.DB.QueryRowContext(ctx,
 		`SELECT id FROM users WHERE plex_id = ? AND deleted = 0`, plexID).Scan(&id)

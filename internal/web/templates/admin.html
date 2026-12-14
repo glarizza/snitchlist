@@ -33,7 +33,7 @@
       <p class="muted">For fresh playtests: forgets which questions were
         asked and shown. Keeps users (and their custom names), media,
         requests, and watch facts.</p>
-      <form method="post" onsubmit="return confirm('Reset your question history? Scores and match history are cleared.');"
+      <form method="post" onsubmit="return confirm('Reset your question history? Scores and round history are cleared.');"
             style="display:inline">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <input type="hidden" name="action" value="reset_history">

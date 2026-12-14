@@ -34,7 +34,7 @@ func newUser(t *testing.T, db *sql.DB, id int, name string) {
 // [1,2], the answer set [answer], guessed id = guess.
 func seedRound(t *testing.T, db *sql.DB, id, player, media, answer, guess int) {
 	t.Helper()
-	if _, err := db.Exec(`INSERT INTO rounds
+	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, media_id, question_type, options, answer_ids, guessed_id, correct, points, created_at, answered_at)
 		VALUES (?, ?, ?, 'who_watched', '[1,2]', ?, ?, 1, 100, '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`,
 		id, player, media, fmt.Sprintf("[%d]", answer), guess); err != nil {
@@ -62,7 +62,7 @@ func TestOptOutSetsFlagDeletesRoundsAndAudits(t *testing.T) {
 	// Bob's own round WITHOUT Alice anywhere (options or answer) — must
 	// survive. Under the answer-set contract, any round mentioning the
 	// opted-out user (even as a decoy option) is deleted.
-	if _, err := db.Exec(`INSERT INTO rounds
+	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, media_id, question_type, options, answer_ids, guessed_id, correct, points, created_at, answered_at)
 		VALUES (11, 2, ?, 'who_watched', '[2,3]', '[2]', 2, 1, 100,
 		        '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`, m); err != nil {
@@ -80,12 +80,12 @@ func TestOptOutSetsFlagDeletesRoundsAndAudits(t *testing.T) {
 		t.Errorf("user 1 = opted %v at %v", opted, at)
 	}
 	var n int
-	db.QueryRow(`SELECT count(*) FROM rounds WHERE EXISTS
+	db.QueryRow(`SELECT count(*) FROM questions WHERE EXISTS
 		(SELECT 1 FROM json_each(answer_ids) WHERE value = 1)`).Scan(&n)
 	if n != 0 {
 		t.Error("answer-rounds not deleted")
 	}
-	db.QueryRow(`SELECT count(*) FROM rounds WHERE id=11`).Scan(&n)
+	db.QueryRow(`SELECT count(*) FROM questions WHERE id=11`).Scan(&n)
 	if n != 1 {
 		t.Error("unrelated round deleted")
 	}
@@ -138,7 +138,7 @@ func TestHideUnhideMedia(t *testing.T) {
 	// Eligibility excludes it and its rounds are gone.
 	var eligible, rounds int
 	db.QueryRow(`SELECT count(*) FROM eligible_media WHERE media_id=?`, m).Scan(&eligible)
-	db.QueryRow(`SELECT count(*) FROM rounds WHERE media_id=?`, m).Scan(&rounds)
+	db.QueryRow(`SELECT count(*) FROM questions WHERE media_id=?`, m).Scan(&rounds)
 	if eligible != 0 || rounds != 0 {
 		t.Errorf("eligible=%d rounds=%d, want 0/0", eligible, rounds)
 	}
@@ -183,7 +183,7 @@ func TestExportData(t *testing.T) {
 		Rounds []struct {
 			Guessed string `json:"guessed"`
 			Correct *bool  `json:"correct"`
-		} `json:"rounds"`
+		} `json:"questions"`
 	}
 	if err := json.Unmarshal(blob, &generic); err != nil {
 		t.Fatal(err)
@@ -219,7 +219,7 @@ func TestDeleteMyDataKeepsOptOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rounds, sessions int
-	db.QueryRow(`SELECT count(*) FROM rounds WHERE player_id=1`).Scan(&rounds)
+	db.QueryRow(`SELECT count(*) FROM questions WHERE player_id=1`).Scan(&rounds)
 	db.QueryRow(`SELECT count(*) FROM sessions WHERE user_id=1`).Scan(&sessions)
 	if rounds != 0 || sessions != 0 {
 		t.Errorf("rounds=%d sessions=%d, want 0/0", rounds, sessions)
@@ -390,7 +390,7 @@ func TestSetGameAdminAndApprove(t *testing.T) {
 	}
 }
 
-// Matches are the user's gameplay record: exported with everything else,
+// Rounds are the user's gameplay record: exported with everything else,
 // removed on opt-out (with surviving rounds detached, never orphaned), and
 // removed by DeleteMyData.
 func TestMatchesFollowPrivacy(t *testing.T) {
@@ -400,19 +400,19 @@ func TestMatchesFollowPrivacy(t *testing.T) {
 	m := seedMedia(t, db, 7, "Match Movie")
 	ctx := context.Background()
 
-	res, err := db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (1, '2026-12-11T00:00:00Z')`)
+	res, err := db.Exec(`INSERT INTO rounds (player_id, started_at) VALUES (1, '2026-12-11T00:00:00Z')`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchID, _ := res.LastInsertId()
+	roundID, _ := res.LastInsertId()
 
 	// Round 20: Alice's, answer set mentions Bob → deleted on opt-out.
 	seedRound(t, db, 20, 1, m, 2, 2)
 	// Round 21: Alice's, mentions nobody but is tagged with her match →
 	// survives opt-out but must be DETACHED from the deleted match.
-	if _, err := db.Exec(`INSERT INTO rounds
-		(id, player_id, media_id, question_type, options, answer_ids, created_at, match_id)
-		VALUES (21, 1, ?, 'who_watched', '[2]', '[2]', '2026-12-11T00:00:00Z', ?)`, m, matchID); err != nil {
+	if _, err := db.Exec(`INSERT INTO questions
+		(id, player_id, media_id, question_type, options, answer_ids, created_at, round_id)
+		VALUES (21, 1, ?, 'who_watched', '[2]', '[2]', '2026-12-11T00:00:00Z', ?)`, m, roundID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -428,15 +428,15 @@ func TestMatchesFollowPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var generic struct {
-		Matches []struct {
+		Rounds []struct {
 			ID      int    `json:"id"`
 			Started string `json:"started_at"`
-		} `json:"matches"`
+		} `json:"rounds"`
 	}
 	if err := json.Unmarshal(blob, &generic); err != nil {
 		t.Fatal(err)
 	}
-	if len(generic.Matches) != 1 || generic.Matches[0].ID != int(matchID) {
+	if len(generic.Rounds) != 1 || generic.Rounds[0].ID != int(roundID) {
 		t.Errorf("exported matches = %s", blob)
 	}
 
@@ -445,12 +445,12 @@ func TestMatchesFollowPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM matches WHERE player_id = 1`).Scan(&n)
+	db.QueryRow(`SELECT COUNT(*) FROM rounds WHERE player_id = 1`).Scan(&n)
 	if n != 0 {
 		t.Error("opt-out did not remove the user's matches")
 	}
 	var detached sql.NullInt64
-	err = db.QueryRow(`SELECT match_id FROM rounds WHERE id = 21`).Scan(&detached)
+	err = db.QueryRow(`SELECT round_id FROM questions WHERE id = 21`).Scan(&detached)
 	if err != nil {
 		t.Fatalf("surviving round vanished: %v", err)
 	}
@@ -459,14 +459,14 @@ func TestMatchesFollowPrivacy(t *testing.T) {
 	}
 
 	// DeleteMyData removes the user's matches too.
-	res, err = db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (2, '2026-12-11T00:00:00Z')`)
+	res, err = db.Exec(`INSERT INTO rounds (player_id, started_at) VALUES (2, '2026-12-11T00:00:00Z')`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteMyData(ctx, 2, "user asked"); err != nil {
 		t.Fatal(err)
 	}
-	db.QueryRow(`SELECT COUNT(*) FROM matches WHERE player_id = 2`).Scan(&n)
+	db.QueryRow(`SELECT COUNT(*) FROM rounds WHERE player_id = 2`).Scan(&n)
 	if n != 0 {
 		t.Error("DeleteMyData did not remove matches")
 	}
@@ -485,13 +485,13 @@ func TestResetGameHistory(t *testing.T) {
 	}
 	m := seedMedia(t, db, 11, "Reset Movie")
 	for u := 1; u <= 2; u++ {
-		res, err := db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (?, '2026-12-12T00:00:00Z')`, u)
+		res, err := db.Exec(`INSERT INTO rounds (player_id, started_at) VALUES (?, '2026-12-12T00:00:00Z')`, u)
 		if err != nil {
 			t.Fatal(err)
 		}
-		matchID, _ := res.LastInsertId()
+		roundID, _ := res.LastInsertId()
 		seedRound(t, db, 10*u, u, m, 3-u, u)
-		if _, err := db.Exec(`UPDATE rounds SET match_id = ? WHERE id = ?`, matchID, 10*u); err != nil {
+		if _, err := db.Exec(`UPDATE questions SET round_id = ? WHERE id = ?`, roundID, 10*u); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(`INSERT INTO user_watched
@@ -508,15 +508,15 @@ func TestResetGameHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	db.QueryRow(`SELECT COUNT(*) FROM rounds WHERE player_id = 1`).Scan(&n)
+	db.QueryRow(`SELECT COUNT(*) FROM questions WHERE player_id = 1`).Scan(&n)
 	if n != 0 {
 		t.Error("user 1 rounds survived reset")
 	}
-	db.QueryRow(`SELECT COUNT(*) FROM matches WHERE player_id = 1`).Scan(&n)
+	db.QueryRow(`SELECT COUNT(*) FROM rounds WHERE player_id = 1`).Scan(&n)
 	if n != 0 {
 		t.Error("user 1 matches survived reset")
 	}
-	db.QueryRow(`SELECT COUNT(*) FROM rounds WHERE player_id = 2`).Scan(&n)
+	db.QueryRow(`SELECT COUNT(*) FROM questions WHERE player_id = 2`).Scan(&n)
 	if n != 1 {
 		t.Error("user 2 rounds were removed by a per-user reset")
 	}
@@ -540,11 +540,11 @@ func TestResetGameHistory(t *testing.T) {
 	if err := s.ResetGameHistory(ctx, 1, 0, "test"); err != nil {
 		t.Fatal(err)
 	}
-	db.QueryRow(`SELECT COUNT(*) FROM rounds`).Scan(&n)
+	db.QueryRow(`SELECT COUNT(*) FROM questions`).Scan(&n)
 	if n != 0 {
 		t.Error("rounds survived full reset")
 	}
-	db.QueryRow(`SELECT COUNT(*) FROM matches`).Scan(&n)
+	db.QueryRow(`SELECT COUNT(*) FROM rounds`).Scan(&n)
 	if n != 0 {
 		t.Error("matches survived full reset")
 	}

@@ -69,7 +69,7 @@ func newGame(t *testing.T, db *sql.DB) *Game {
 func mustQuestion(t *testing.T, g *Game, playerID int, wantType string) Question {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := g.StartMatch(ctx, playerID); err != nil {
+	if _, err := g.StartRound(ctx, playerID); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 25; i++ { // structures rotate; allow retries to hit wantType
@@ -428,7 +428,7 @@ func TestMultiWatcherBonusIsOtherTitleNotOtherPerson(t *testing.T) {
 		t.Fatal("no bonus offered")
 	}
 	var qt string
-	db.QueryRow(`SELECT question_type FROM rounds WHERE id = ?`, res.Reveal.Bonus.RoundID).Scan(&qt)
+	db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, res.Reveal.Bonus.RoundID).Scan(&qt)
 	if qt != QBonusOtherTitle {
 		t.Errorf("bonus type = %s, want %s (other-person bonus retired)", qt, QBonusOtherTitle)
 	}
@@ -442,7 +442,7 @@ func TestUnansweredRoundIsReserved(t *testing.T) {
 	seedGameWorld(t, db, 16, 16)
 	g := newGame(t, db)
 	ctx := context.Background()
-	if _, err := g.StartMatch(ctx, 1); err != nil {
+	if _, err := g.StartRound(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	q1, err := g.NewQuestion(ctx, 1)
@@ -463,7 +463,7 @@ func TestInvalidGuessRejected(t *testing.T) {
 	seedGameWorld(t, db, 16, 16)
 	g := newGame(t, db)
 	ctx := context.Background()
-	if _, err := g.StartMatch(ctx, 1); err != nil {
+	if _, err := g.StartRound(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	q, err := g.NewQuestion(ctx, 1)
@@ -486,8 +486,8 @@ func TestOptedOutUsersNeverAppeari(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newGame(t, db)
-	g.MatchQuestions = 1000
-	if _, err := g.StartMatch(ctx, 1); err != nil {
+	g.RoundQuestions = 1000
+	if _, err := g.StartRound(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 15; i++ {
@@ -515,7 +515,7 @@ func TestNoRoundsOnEmptyPool(t *testing.T) {
 		}
 	}
 	g := newGame(t, db)
-	if _, err := g.StartMatch(context.Background(), 1); err != nil {
+	if _, err := g.StartRound(context.Background(), 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.NewQuestion(context.Background(), 1); err != ErrNoRounds {
@@ -536,7 +536,7 @@ func TestUnapprovedUsersRemainInPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newGame(t, db)
-	if _, err := g.StartMatch(context.Background(), 1); err != nil {
+	if _, err := g.StartRound(context.Background(), 1); err != nil {
 		t.Fatal(err)
 	}
 	q, err := g.NewQuestion(context.Background(), 1)
@@ -565,8 +565,8 @@ func TestPoolSkipsMetadataLessMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newGame(t, db)
-	g.MatchQuestions = 1000
-	if _, err := g.StartMatch(ctx, 1); err != nil {
+	g.RoundQuestions = 1000
+	if _, err := g.StartRound(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 12; i++ {
@@ -632,9 +632,9 @@ func TestAnswerPositionIsRandomized(t *testing.T) {
 	db := testDB(t)
 	seedGameWorld(t, db, 16, 16)
 	g := newGame(t, db)
-	g.MatchQuestions = 1000
+	g.RoundQuestions = 1000
 	ctx := context.Background()
-	if _, err := g.StartMatch(ctx, 1); err != nil {
+	if _, err := g.StartRound(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	positions := map[int]int{}
@@ -697,7 +697,7 @@ func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE rounds SET answered_at = '2026-12-12T00:00:00Z', guessed_id = 1,
+	if _, err := db.Exec(`UPDATE questions SET answered_at = '2026-12-12T00:00:00Z', guessed_id = 1,
 		correct = 1, points = 100 WHERE id = ?`, main.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -706,7 +706,7 @@ func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
 		t.Fatal("no bonus offered for single-watcher round")
 	}
 	var qt string
-	if err := db.QueryRow(`SELECT question_type FROM rounds WHERE id = ?`, b.RoundID).Scan(&qt); err != nil {
+	if err := db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&qt); err != nil {
 		t.Fatal(err)
 	}
 	if qt != QBonusOtherTitle {
@@ -755,7 +755,7 @@ func TestSingleWatcherSureThingBonusSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE rounds SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
+	if _, err := db.Exec(`UPDATE questions SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
 		t.Fatal(err)
 	}
 	if b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}, 0); b != nil {
@@ -793,7 +793,7 @@ func TestSingleWatcherDifferentRequesterKeepsRequestedBonus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE rounds SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
+	if _, err := db.Exec(`UPDATE questions SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
 		t.Fatal(err)
 	}
 	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}, 0)
@@ -801,7 +801,7 @@ func TestSingleWatcherDifferentRequesterKeepsRequestedBonus(t *testing.T) {
 		t.Fatal("expected the requester bonus when watcher != requester")
 	}
 	var qt string
-	db.QueryRow(`SELECT question_type FROM rounds WHERE id = ?`, b.RoundID).Scan(&qt)
+	db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&qt)
 	if qt != QBonusRequested {
 		t.Errorf("bonus type = %s, want bonus_requested", qt)
 	}
@@ -810,20 +810,20 @@ func TestSingleWatcherDifferentRequesterKeepsRequestedBonus(t *testing.T) {
 // ---------------------------------------------------------------- matches ----
 
 // A match is a fixed number of main questions; the recap ends the scroll,
-// and "Play again" (StartMatch) begins a fresh one.
+// and "Play again" (StartRound) begins a fresh one.
 func TestMatchLifecycle(t *testing.T) {
 	db := testDB(t)
 	seedGameWorld(t, db, 16, 16)
 	ctx := context.Background()
 	g := newGame(t, db) // default match length: 5
 
-	matchID, err := g.StartMatch(ctx, 1)
+	roundID, err := g.StartRound(ctx, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := g.StartMatch(ctx, 1)
-	if err != nil || again != matchID {
-		t.Fatalf("StartMatch not idempotent: %d vs %d (err %v)", again, matchID, err)
+	again, err := g.StartRound(ctx, 1)
+	if err != nil || again != roundID {
+		t.Fatalf("StartRound not idempotent: %d vs %d (err %v)", again, roundID, err)
 	}
 
 	for i := 0; i < 5; i++ {
@@ -835,11 +835,11 @@ func TestMatchLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := g.NewQuestion(ctx, 1); !errors.Is(err, ErrMatchComplete) {
-		t.Errorf("after 5 finalized rounds: err = %v, want ErrMatchComplete", err)
+	if _, err := g.NewQuestion(ctx, 1); !errors.Is(err, ErrRoundComplete) {
+		t.Errorf("after 5 finalized rounds: err = %v, want ErrRoundComplete", err)
 	}
 
-	r, err := g.MatchRecap(ctx, 1)
+	r, err := g.RoundRecap(ctx, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -851,8 +851,8 @@ func TestMatchLifecycle(t *testing.T) {
 	}
 	// Bonus rounds ride along inside the match but never consume a slot.
 	var bonusInMatch int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM rounds
-		WHERE match_id = ? AND bonus_of IS NOT NULL`, matchID).Scan(&bonusInMatch); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM questions
+		WHERE round_id = ? AND bonus_of IS NOT NULL`, roundID).Scan(&bonusInMatch); err != nil {
 		t.Fatal(err)
 	}
 	if bonusInMatch == 0 {
@@ -860,8 +860,8 @@ func TestMatchLifecycle(t *testing.T) {
 	}
 
 	// Play again: a fresh match, dealable immediately.
-	fresh, err := g.StartMatch(ctx, 1)
-	if err != nil || fresh == matchID {
+	fresh, err := g.StartRound(ctx, 1)
+	if err != nil || fresh == roundID {
 		t.Fatalf("fresh match = %d (err %v), want a new id", fresh, err)
 	}
 	if _, err := g.NewQuestion(ctx, 1); err != nil {
@@ -917,11 +917,11 @@ func TestRecapAnalytics(t *testing.T) {
 		VALUES (1, 'Player1', '2026-12-11T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	res, err := db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (1, '2026-12-12T00:00:00Z')`)
+	res, err := db.Exec(`INSERT INTO rounds (player_id, started_at) VALUES (1, '2026-12-12T00:00:00Z')`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchID, _ := res.LastInsertId()
+	roundID, _ := res.LastInsertId()
 
 	// Five finalized main rounds with known outcomes.
 	rounds := []struct {
@@ -935,21 +935,21 @@ func TestRecapAnalytics(t *testing.T) {
 		{QWhoWatched, 1, 1, 100},
 	}
 	for i, rd := range rounds {
-		if _, err := db.Exec(`INSERT INTO rounds
+		if _, err := db.Exec(`INSERT INTO questions
 			(player_id, question_type, options, answer_ids, correct, attempts, points,
-			 hint_used, created_at, answered_at, match_id)
+			 hint_used, created_at, answered_at, round_id)
 			VALUES (1, ?, '[]', '[]', ?, ?, ?, 0, ?, '2026-12-12T00:00:00Z', ?)`,
 			rd.qt, rd.correct, rd.attempts, rd.pts,
-			fmt.Sprintf("2026-12-12T00:00:0%dZ", i), matchID); err != nil {
+			fmt.Sprintf("2026-12-12T00:00:0%dZ", i), roundID); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(`UPDATE matches SET ended_at = '2026-12-12T01:00:00Z' WHERE id = ?`, matchID); err != nil {
+	if _, err := db.Exec(`UPDATE rounds SET ended_at = '2026-12-12T01:00:00Z' WHERE id = ?`, roundID); err != nil {
 		t.Fatal(err)
 	}
 
 	g := newGame(t, db)
-	r, err := g.MatchRecap(ctx, 1)
+	r, err := g.RoundRecap(ctx, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -963,10 +963,10 @@ func TestRecapAnalytics(t *testing.T) {
 	for _, row := range r.Types {
 		byType[row.Type] = row
 	}
-	if row := byType[QWhoWatched]; row.MatchCorrect != 3 || row.MatchTotal != 3 || row.MatchPct != 100 {
+	if row := byType[QWhoWatched]; row.RoundCorrect != 3 || row.RoundTotal != 3 || row.RoundPct != 100 {
 		t.Errorf("who_watched row = %+v", row)
 	}
-	if row := byType[QWhichWatched]; row.MatchCorrect != 0 || row.MatchTotal != 1 {
+	if row := byType[QWhichWatched]; row.RoundCorrect != 0 || row.RoundTotal != 1 {
 		t.Errorf("which_watched row = %+v", row)
 	}
 	if r.Worst != "" {
@@ -985,12 +985,12 @@ func TestRecapPeerProfileAndPrivacy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	res, err := db.Exec(`INSERT INTO matches (player_id, started_at) VALUES (1, '2026-12-12T00:00:00Z')`)
+	res, err := db.Exec(`INSERT INTO rounds (player_id, started_at) VALUES (1, '2026-12-12T00:00:00Z')`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchID, _ := res.LastInsertId()
-	if _, err := db.Exec(`UPDATE matches SET ended_at = '2026-12-12T01:00:00Z' WHERE id = ?`, matchID); err != nil {
+	roundID, _ := res.LastInsertId()
+	if _, err := db.Exec(`UPDATE rounds SET ended_at = '2026-12-12T01:00:00Z' WHERE id = ?`, roundID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1005,11 +1005,11 @@ func TestRecapPeerProfileAndPrivacy(t *testing.T) {
 			}
 			mID := any(nil)
 			if i < matchCount && uid == 1 {
-				mID = matchID
+				mID = roundID
 			}
-			if _, err := db.Exec(`INSERT INTO rounds
+			if _, err := db.Exec(`INSERT INTO questions
 				(player_id, question_type, options, answer_ids, correct, attempts, points,
-				 hint_used, created_at, answered_at, match_id)
+				 hint_used, created_at, answered_at, round_id)
 				VALUES (?, 'who_watched', '[]', '[]', ?, 1, ?, 0, ?, '2026-12-12T00:00:00Z', ?)`,
 				uid, c, c*100, fmt.Sprintf("2026-12-11T00:00:%02dZ", i), mID); err != nil {
 				t.Fatal(err)
@@ -1021,7 +1021,7 @@ func TestRecapPeerProfileAndPrivacy(t *testing.T) {
 	seedProfile(3, 2, 0)
 
 	g := newGame(t, db)
-	r, err := g.MatchRecap(ctx, 1)
+	r, err := g.RoundRecap(ctx, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1037,7 +1037,7 @@ func TestRecapPeerProfileAndPrivacy(t *testing.T) {
 	if _, err := db.Exec(`UPDATE users SET opted_out = 1 WHERE id = 2`); err != nil {
 		t.Fatal(err)
 	}
-	r, err = g.MatchRecap(ctx, 1)
+	r, err = g.RoundRecap(ctx, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1055,11 +1055,11 @@ func TestRecapCareerStrip(t *testing.T) {
 		VALUES (1, 'Player1', '2026-12-11T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO matches (id, player_id, started_at)
+	if _, err := db.Exec(`INSERT INTO rounds (id, player_id, started_at)
 		VALUES (1, 1, '2026-12-12T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO matches (id, player_id, started_at, ended_at)
+	if _, err := db.Exec(`INSERT INTO rounds (id, player_id, started_at, ended_at)
 		VALUES (2, 1, '2026-12-13T00:00:00Z', '2026-12-13T01:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
@@ -1075,9 +1075,9 @@ func TestRecapCareerStrip(t *testing.T) {
 		{QWhoWatched, 1, 1, 100},
 	}
 	for i, rd := range m1 {
-		if _, err := db.Exec(`INSERT INTO rounds
+		if _, err := db.Exec(`INSERT INTO questions
 			(player_id, question_type, options, answer_ids, correct, attempts, points,
-			 hint_used, created_at, answered_at, match_id)
+			 hint_used, created_at, answered_at, round_id)
 			VALUES (1, ?, '[]', '[]', ?, ?, ?, 0, ?, '2026-12-12T00:00:00Z', 1)`,
 			rd.qt, rd.correct, rd.attempts, rd.pts,
 			fmt.Sprintf("2026-12-12T00:00:0%dZ", i)); err != nil {
@@ -1093,9 +1093,9 @@ func TestRecapCareerStrip(t *testing.T) {
 		{QWhoDidntWatch, 0, 1, 0},
 	}
 	for i, rd := range m2 {
-		if _, err := db.Exec(`INSERT INTO rounds
+		if _, err := db.Exec(`INSERT INTO questions
 			(player_id, question_type, options, answer_ids, correct, attempts, points,
-			 hint_used, created_at, answered_at, match_id)
+			 hint_used, created_at, answered_at, round_id)
 			VALUES (1, ?, '[]', '[]', ?, ?, ?, 0, ?, '2026-12-13T00:00:00Z', 2)`,
 			rd.qt, rd.correct, rd.attempts, rd.pts,
 			fmt.Sprintf("2026-12-13T00:00:0%dZ", i)); err != nil {
@@ -1104,14 +1104,14 @@ func TestRecapCareerStrip(t *testing.T) {
 	}
 
 	g := newGame(t, db)
-	r, err := g.MatchRecap(ctx, 1)
+	r, err := g.RoundRecap(ctx, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.MatchNumber != 2 {
-		t.Errorf("match number = %d, want 2", r.MatchNumber)
+	if r.RoundNumber != 2 {
+		t.Errorf("match number = %d, want 2", r.RoundNumber)
 	}
-	if r.Career.Matches != 2 || r.Career.Points != 450 || r.Career.BestStreak != 2 {
+	if r.Career.Rounds != 2 || r.Career.Points != 450 || r.Career.BestStreak != 2 {
 		t.Errorf("career = %+v, want 2 matches / 450 pts / streak 2", r.Career)
 	}
 	// Count-first all-time tiles: 7 rounds asked, 5 correct, 2 missed,
@@ -1180,7 +1180,7 @@ func TestBonusCorrectAnswerVaries(t *testing.T) {
 			t.Fatal("no bonus")
 		}
 		var ansJSON string
-		if err := db.QueryRow(`SELECT answer_ids FROM rounds WHERE id = ?`, b.RoundID).Scan(&ansJSON); err != nil {
+		if err := db.QueryRow(`SELECT answer_ids FROM questions WHERE id = ?`, b.RoundID).Scan(&ansJSON); err != nil {
 			t.Fatal(err)
 		}
 		var ids []int
@@ -1192,7 +1192,7 @@ func TestBonusCorrectAnswerVaries(t *testing.T) {
 		// Reset presentation between draws: freshness (by design) removes
 		// shown titles from the candidate pool, which would otherwise
 		// drain and end the test early.
-		if _, err := db.Exec(`DELETE FROM rounds WHERE question_type = 'bonus_other_title'`); err != nil {
+		if _, err := db.Exec(`DELETE FROM questions WHERE question_type = 'bonus_other_title'`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1394,7 +1394,7 @@ func TestWhichWatchedAnswersPreferUnseen(t *testing.T) {
 	g := newGame(t, db)
 	for i := 0; i < 10; i++ {
 		// Reset: one past round showing title 1 to the asker.
-		if _, err := db.Exec(`DELETE FROM rounds`); err != nil {
+		if _, err := db.Exec(`DELETE FROM questions`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := g.insertQuestion(ctx, 1, QWhichWatched, 0, 2, []int{1}, []int{1}, 0); err != nil {

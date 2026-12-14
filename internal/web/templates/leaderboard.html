@@ -23,7 +23,7 @@
     <h1>🏆 Leaderboard</h1>
     <div class="card">
       <table>
-        <tr><th>#</th><th>Player</th><th>Points</th><th>Rounds</th><th>Accuracy</th></tr>
+        <tr><th>#</th><th>Player</th><th>Points</th><th>Questions</th><th>Accuracy</th></tr>
         {{range $i, $r := .Board}}
         <tr{{if eq $r.Name $.Me}} class="me"{{end}}>
           <td>{{add $i 1}}</td>

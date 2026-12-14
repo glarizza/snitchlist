@@ -145,14 +145,14 @@ func TestOptOutDeletesOrphanedBonusRows(t *testing.T) {
 	newUser(t, db, 3, "Carol")
 	m := seedMedia(t, db, 550, "Fight Club")
 	// Main round: Bob plays, Alice is the answer.
-	if _, err := db.Exec(`INSERT INTO rounds
+	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, media_id, question_type, options, answer_ids, guessed_id, correct, points, created_at, answered_at)
 		VALUES (1, 2, ?, 'who_watched', '[1,2,3]', '[1]', 1, 1, 100,
 		        '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`, m); err != nil {
 		t.Fatal(err)
 	}
 	// Bonus row WITHOUT Alice anywhere — but its bonus_of points at round 1.
-	if _, err := db.Exec(`INSERT INTO rounds
+	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, media_id, question_type, options, answer_ids, guessed_id, correct, points, bonus_of, created_at, answered_at)
 		VALUES (2, 2, ?, 'bonus_requested', '[2,3,4]', '[2]', 2, 1, 25, 1,
 		        '2026-12-11T00:00:02Z', '2026-12-11T00:00:03Z')`, m); err != nil {
@@ -163,7 +163,7 @@ func TestOptOutDeletesOrphanedBonusRows(t *testing.T) {
 		t.Fatalf("opt-out failed: %v", err)
 	}
 	var n int
-	db.QueryRow(`SELECT count(*) FROM rounds`).Scan(&n)
+	db.QueryRow(`SELECT count(*) FROM questions`).Scan(&n)
 	if n != 0 {
 		t.Errorf("rounds left after opt-out: %d, want 0 (orphaned bonus included)", n)
 	}
@@ -176,7 +176,7 @@ func TestHideDeletesOrphanedBonusRows(t *testing.T) {
 	newUser(t, db, 1, "Alice")
 	m1 := seedMedia(t, db, 550, "Fight Club")
 	// U1 main round: title m1 among options (media_id NULL).
-	if _, err := db.Exec(`INSERT INTO rounds
+	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, question_type, options, answer_ids, guessed_id, correct, points, created_at, answered_at)
 		VALUES (1, 1, 'which_watched', ?, '[?]', 1, 1, 100,
 		        '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`,
@@ -184,7 +184,7 @@ func TestHideDeletesOrphanedBonusRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Bonus WITHOUT m1 in options, bonus_of → 1.
-	if _, err := db.Exec(`INSERT INTO rounds
+	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, question_type, options, answer_ids, guessed_id, correct, points, bonus_of, created_at, answered_at)
 		VALUES (2, 1, 'bonus_other_title', '[2,3,4]', '[2]', 2, 1, 25, 1,
 		        '2026-12-11T00:00:02Z', '2026-12-11T00:00:03Z')`); err != nil {
@@ -195,7 +195,7 @@ func TestHideDeletesOrphanedBonusRows(t *testing.T) {
 		t.Fatalf("hide failed: %v", err)
 	}
 	var n int
-	db.QueryRow(`SELECT count(*) FROM rounds`).Scan(&n)
+	db.QueryRow(`SELECT count(*) FROM questions`).Scan(&n)
 	if n != 0 {
 		t.Errorf("rounds left after hide: %d, want 0", n)
 	}

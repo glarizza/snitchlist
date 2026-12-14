@@ -109,7 +109,7 @@ func doNoCSRF(app *App, method, path, token string) *httptest.ResponseRecorder {
 func currentRound(t *testing.T, db *sql.DB, playerID int) (id int, qt string, optionIDs, answerIDs []int) {
 	t.Helper()
 	var optsJSON, ansJSON string
-	err := db.QueryRow(`SELECT id, question_type, options, answer_ids FROM rounds
+	err := db.QueryRow(`SELECT id, question_type, options, answer_ids FROM questions
 		WHERE player_id = ? ORDER BY id DESC LIMIT 1`, playerID).
 		Scan(&id, &qt, &optsJSON, &ansJSON)
 	if err != nil {
@@ -181,7 +181,7 @@ func TestGuessFlowAndRevealWithBonus(t *testing.T) {
 	// engine offers "what else has this person watched?" instead — but only
 	// if they HAVE another watched title. Give the round's answer user one.
 	var ansJSON string
-	if err := db.QueryRow(`SELECT answer_ids FROM rounds WHERE id = ?`, roundID).Scan(&ansJSON); err != nil {
+	if err := db.QueryRow(`SELECT answer_ids FROM questions WHERE id = ?`, roundID).Scan(&ansJSON); err != nil {
 		t.Fatal(err)
 	}
 	var answers []int
@@ -550,7 +550,7 @@ func TestWatchedCountPluralizes(t *testing.T) {
 }
 
 // End-to-end: five finalized rounds end the match; the next deal renders
-// the recap (scorecard, "Play again", "Did you know?"); /match/start opens
+// the recap (scorecard, "Play again", "Did you know?"); /round/start opens
 // a fresh match and deals straight into a question.
 func TestMatchRecapFlow(t *testing.T) {
 	app, db, playerID, token := gameWorld(t)
@@ -583,35 +583,85 @@ func TestMatchRecapFlow(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("recap deal = %d", w.Code)
 	}
-	for _, want := range []string{"Match #1 complete", "Play again", "Did you know", "first-try",
-		"Seen", "questions asked", "This match", "all-time", "chip-who_watched"} {
+	for _, want := range []string{"Round #1 complete", "Play again", "Did you know", "first-try",
+		"Seen", "questions asked", "This round", "all-time", "chip-who_watched"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("recap missing %q", want)
 		}
 	}
 
 	// Play again: fresh match, straight into a question.
-	w = do(app, http.MethodPost, "/match/start", token, nil)
+	w = do(app, http.MethodPost, "/round/start", token, nil)
 	if w.Code != http.StatusOK {
-		t.Fatalf("match/start = %d", w.Code)
+		t.Fatalf("round/start = %d", w.Code)
 	}
-	if strings.Contains(w.Body.String(), "Match #") {
-		t.Error("match/start returned a recap instead of a question")
+	if strings.Contains(w.Body.String(), "Round #") {
+		t.Error("round/start returned a recap instead of a question")
 	}
-	roundID, _, _, _ := currentRound(t, db, playerID)
-	var matchID int
-	if err := db.QueryRow(`SELECT COALESCE(match_id, 0) FROM rounds WHERE id = ?`, roundID).Scan(&matchID); err != nil {
+	questionID, _, _, _ := currentRound(t, db, playerID)
+	var roundID int
+	if err := db.QueryRow(`SELECT COALESCE(round_id, 0) FROM questions WHERE id = ?`, questionID).Scan(&roundID); err != nil {
 		t.Fatal(err)
 	}
-	if matchID == 0 {
-		t.Error("fresh round is not tagged with a match")
+	if roundID == 0 {
+		t.Error("fresh question is not tagged with a round")
 	}
 	var matches int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM matches WHERE player_id = ?`, playerID).Scan(&matches); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM rounds WHERE player_id = ?`, playerID).Scan(&matches); err != nil {
 		t.Fatal(err)
 	}
 	if matches != 2 {
 		t.Errorf("matches = %d, want 2 (finished + fresh)", matches)
+	}
+}
+
+// The leaderboard's Rounds and Accuracy count main rounds only: bonus rows
+// are their own rounds of the game and inflated the column (playtest: two
+// matches of five questions displayed as 20).
+func TestLeaderboardCountsMainRoundsOnly(t *testing.T) {
+	app, db, _, token := gameWorld(t)
+
+	if _, err := db.Exec(`INSERT INTO rounds (id, player_id, started_at)
+		VALUES (1, 1, '2026-12-12T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	// Alice (id 1): three main rounds, two correct.
+	for i := 0; i < 3; i++ {
+		correct := 1
+		if i == 1 {
+			correct = 0
+		}
+		if _, err := db.Exec(`INSERT INTO questions
+			(id, player_id, question_type, options, answer_ids, correct, attempts, points,
+			 created_at, answered_at, round_id)
+			VALUES (?, 1, 'who_watched', '[]', '[]', ?, 1, 100,
+			        '2026-12-12T00:00:00Z', '2026-12-12T00:00:30Z', 1)`, 100+i, correct); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Plus five bonus rows hanging off the first main round.
+	for i := 0; i < 5; i++ {
+		if _, err := db.Exec(`INSERT INTO questions
+			(id, player_id, question_type, options, answer_ids, correct, attempts, points,
+			 bonus_of, created_at, answered_at, round_id)
+			VALUES (?, 1, 'bonus_requested', '[]', '[]', 1, 1, 50, 100,
+			        '2026-12-12T00:00:00Z', '2026-12-12T00:00:30Z', 1)`, 200+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := do(app, http.MethodGet, "/leaderboard", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("leaderboard = %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{"<td>3</td>", "66%</td>"} { // 2/3 integer-divides to 66
+		if !strings.Contains(body, want) {
+			t.Errorf("leaderboard missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "<td>8</td>") {
+		t.Error("bonus rows counted in Rounds:\n" + body)
 	}
 }
 
@@ -621,14 +671,14 @@ func TestLeaderboardTrophiesAndAchievementsPage(t *testing.T) {
 	app, db, _, token := gameWorld(t)
 
 	// Give Alice (id 1) a perfect match: five first-try correct rounds.
-	if _, err := db.Exec(`INSERT INTO matches (id, player_id, started_at, ended_at)
+	if _, err := db.Exec(`INSERT INTO rounds (id, player_id, started_at, ended_at)
 		VALUES (1, 1, '2026-12-12T00:00:00Z', '2026-12-12T01:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
-		if _, err := db.Exec(`INSERT INTO rounds
+		if _, err := db.Exec(`INSERT INTO questions
 			(id, player_id, question_type, options, answer_ids, correct, attempts, points,
-			 created_at, answered_at, match_id)
+			 created_at, answered_at, round_id)
 			VALUES (?, 1, 'who_watched', '[]', '[]', 1, 1, 100,
 			        '2026-12-12T00:00:00Z', '2026-12-12T00:00:30Z', 1)`, 100+i); err != nil {
 			t.Fatal(err)
@@ -648,7 +698,7 @@ func TestLeaderboardTrophiesAndAchievementsPage(t *testing.T) {
 		t.Fatalf("achievements = %d", w.Code)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"Perfect Match", "Streak Legend", "Speed Reader"} {
+	for _, want := range []string{"Perfect Round", "Streak Legend", "Speed Reader"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("achievements page missing %q", want)
 		}

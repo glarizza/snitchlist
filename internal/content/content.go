@@ -23,11 +23,11 @@ type Fact struct {
 }
 
 // Tip is static onboarding copy that rotates into the "Did you know?" slot
-// early on. MinMatches gates it: the tip only appears once the player has
+// early on. MinRounds gates it: the tip only appears once the player has
 // finished at least that many matches.
 type Tip struct {
 	ID         string
-	MinMatches int
+	MinRounds int
 	Text       string
 }
 
@@ -50,17 +50,17 @@ func Tips() []Tip {
 	return []Tip{
 		{
 			ID:         "hints",
-			MinMatches: 1,
+			MinRounds: 1,
 			Text:       "Two hints exist: 50/50 trims half the wrong answers, and the fingerprint shows one thing this person also watched — each one trims your round's points.",
 		},
 		{
 			ID:         "chips",
-			MinMatches: 1,
+			MinRounds: 1,
 			Text:       "Chips decoded: Seen = they watched it, Missed = they didn't, Which? = which title they watched.",
 		},
 		{
 			ID:         "bonus",
-			MinMatches: 2,
+			MinRounds: 2,
 			Text:       "Every main question hides a bonus worth 25 points — often a question about the very person the main question was about.",
 		},
 	}
@@ -74,13 +74,13 @@ const (
 )
 
 // Pick chooses one item deterministically from the match id: all facts plus
-// the tips the player has unlocked (MinMatches <= matches). A reload of the
+// the tips the player has unlocked (MinRounds <= matches). A reload of the
 // same match always shows the same item.
-func Pick(matchID, matches int) (Fact, Tip, int) {
+func Pick(roundID, matches int) (Fact, Tip, int) {
 	facts := Facts()
 	var eligible []Tip
 	for _, t := range Tips() {
-		if t.MinMatches <= matches {
+		if t.MinRounds <= matches {
 			eligible = append(eligible, t)
 		}
 	}
@@ -88,7 +88,7 @@ func Pick(matchID, matches int) (Fact, Tip, int) {
 	if total == 0 {
 		return Fact{}, Tip{}, ItemNone
 	}
-	idx := ((matchID % total) + total) % total
+	idx := ((roundID % total) + total) % total
 	if idx < len(facts) {
 		return facts[idx], Tip{}, ItemFact
 	}

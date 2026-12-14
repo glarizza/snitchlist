@@ -130,9 +130,9 @@ type Game struct {
 	// GuessesPerRound is how many attempts a player gets before the answer
 	// is revealed. Zero means the default of 2 (watch-game spec §5).
 	GuessesPerRound int
-	// MatchQuestions is the number of MAIN questions per match; zero means
+	// RoundQuestions is the number of MAIN questions per match; zero means
 	// the default of 5 (match-recap spec). Bonus rounds never count.
-	MatchQuestions int
+	RoundQuestions int
 }
 
 func (g *Game) maxGuesses() int {
@@ -178,13 +178,13 @@ func optionKind(qt string) string {
 func (g *Game) presentedMedia(ctx context.Context, playerID int) (map[int]bool, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT DISTINCT mid FROM (
-			SELECT media_id AS mid FROM rounds
+			SELECT media_id AS mid FROM questions
 			WHERE player_id = ? AND media_id IS NOT NULL
 			UNION ALL
-			SELECT je.value FROM rounds r, json_each(r.options) je
+			SELECT je.value FROM questions r, json_each(r.options) je
 			WHERE r.player_id = ? AND r.question_type IN ('which_watched','bonus_other_title')
 			UNION ALL
-			SELECT ja.value FROM rounds r, json_each(r.answer_ids) ja
+			SELECT ja.value FROM questions r, json_each(r.answer_ids) ja
 			WHERE r.player_id = ? AND r.question_type IN ('which_watched','bonus_other_title')
 		)`, playerID, playerID, playerID)
 	if err != nil {
@@ -204,7 +204,7 @@ func (g *Game) presentedMedia(ctx context.Context, playerID int) (map[int]bool, 
 // presentedSubquery is the NOT-seen-before predicate, inlined into selection
 // queries (correlated on m.id / the featured title).
 const presentedSubquery = `EXISTS (
-	SELECT 1 FROM rounds r2
+	SELECT 1 FROM questions r2
 	WHERE r2.player_id = ?
 	  AND (r2.media_id = m.id
 	       OR (r2.question_type IN ('which_watched','bonus_other_title')
@@ -405,7 +405,7 @@ func (g *Game) structureAvailable(ctx context.Context, qt string) bool {
 func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) {
 	var existingID int
 	err := g.DB.QueryRowContext(ctx, `
-		SELECT id FROM rounds
+		SELECT id FROM questions
 		WHERE player_id = ? AND bonus_of IS NULL AND answered_at IS NULL
 		ORDER BY id LIMIT 1`, playerID).Scan(&existingID)
 	if err == nil {
@@ -415,22 +415,22 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 		return Question{}, err
 	}
 
-	// Matches give the infinite scroll a beginning and an end: no open
+	// Rounds give the infinite scroll a beginning and an end: no open
 	// match means the latest one finished — the web layer renders the
-	// recap. (StartMatch is called by the web layer before dealing.)
-	matchID, ok, err := g.openMatchID(ctx, playerID)
+	// recap. (StartRound is called by the web layer before dealing.)
+	roundID, ok, err := g.openRoundID(ctx, playerID)
 	if err != nil {
 		return Question{}, err
 	}
 	if !ok {
-		return Question{}, ErrMatchComplete
+		return Question{}, ErrRoundComplete
 	}
 
 	types := []string{QWhoWatched, QWhichWatched, QWhoDidntWatch}
 	var available []string
 	counts := map[string]int{}
 	rows, err := g.DB.QueryContext(ctx, `
-		SELECT question_type, count(*) FROM rounds
+		SELECT question_type, count(*) FROM questions
 		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
 		GROUP BY question_type`, playerID)
 	if err != nil {
@@ -464,11 +464,11 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 
 	switch best {
 	case QWhoWatched:
-		return g.buildWhoWatched(ctx, playerID, matchID)
+		return g.buildWhoWatched(ctx, playerID, roundID)
 	case QWhichWatched:
-		return g.buildWhichWatched(ctx, playerID, matchID)
+		return g.buildWhichWatched(ctx, playerID, roundID)
 	case QWhoDidntWatch:
-		return g.buildWhoDidntWatch(ctx, playerID, matchID)
+		return g.buildWhoDidntWatch(ctx, playerID, roundID)
 	}
 	return Question{}, ErrNoRounds
 }
@@ -494,7 +494,7 @@ func (g *Game) pickFrom(ctx context.Context, pool []int, n int, exclude map[int]
 	return picks
 }
 
-func (g *Game) buildWhoWatched(ctx context.Context, playerID, matchID int) (Question, error) {
+func (g *Game) buildWhoWatched(ctx context.Context, playerID, roundID int) (Question, error) {
 	titles, err := g.eligibleTitles(ctx, playerID)
 	if err != nil || len(titles) == 0 {
 		return Question{}, ErrNoRounds
@@ -542,10 +542,10 @@ func (g *Game) buildWhoWatched(ctx context.Context, playerID, matchID int) (Ques
 			answers = append(answers, id)
 		}
 	}
-	return g.insertQuestion(ctx, playerID, QWhoWatched, mediaID, 0, ids, answers, matchID)
+	return g.insertQuestion(ctx, playerID, QWhoWatched, mediaID, 0, ids, answers, roundID)
 }
 
-func (g *Game) buildWhichWatched(ctx context.Context, playerID, matchID int) (Question, error) {
+func (g *Game) buildWhichWatched(ctx context.Context, playerID, roundID int) (Question, error) {
 	// Feature an active user with >=2 watched titles, least-recently-featured.
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT uw.user_id FROM user_watched uw
@@ -553,7 +553,7 @@ func (g *Game) buildWhichWatched(ctx context.Context, playerID, matchID int) (Qu
 		WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0
 		GROUP BY uw.user_id
 		HAVING count(DISTINCT uw.media_id) >= 2
-		ORDER BY (SELECT count(*) FROM rounds r
+		ORDER BY (SELECT count(*) FROM questions r
 		          WHERE r.user_id = uw.user_id AND r.question_type = ?) ASC,
 		         RANDOM()
 		LIMIT 5`, QWhichWatched)
@@ -614,10 +614,10 @@ func (g *Game) buildWhichWatched(ctx context.Context, playerID, matchID int) (Qu
 			answers = append(answers, id)
 		}
 	}
-	return g.insertQuestion(ctx, playerID, QWhichWatched, 0, userID, ids, answers, matchID)
+	return g.insertQuestion(ctx, playerID, QWhichWatched, 0, userID, ids, answers, roundID)
 }
 
-func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID, matchID int) (Question, error) {
+func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID, roundID int) (Question, error) {
 	var mediaID int
 	err := g.DB.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT uw.media_id FROM user_watched uw
@@ -691,7 +691,7 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID, matchID int) (Q
 			answers = append(answers, id)
 		}
 	}
-	return g.insertQuestion(ctx, playerID, QWhoDidntWatch, mediaID, 0, ids, answers, matchID)
+	return g.insertQuestion(ctx, playerID, QWhoDidntWatch, mediaID, 0, ids, answers, roundID)
 }
 
 // insertQuestion stores a round and returns it. Main questions allow
@@ -703,7 +703,7 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID, matchID int) (Q
 // playtest-reported dead giveaway. (Design doc §6.4 always required this;
 // the engine rewrite initially dropped it.)
 func (g *Game) insertQuestion(ctx context.Context, playerID int, qt string,
-	mediaID, userID int, optionIDs, answerIDs []int, matchID int) (Question, error) {
+	mediaID, userID int, optionIDs, answerIDs []int, roundID int) (Question, error) {
 	g.rand().Shuffle(len(optionIDs), func(i, j int) {
 		optionIDs[i], optionIDs[j] = optionIDs[j], optionIDs[i]
 	})
@@ -715,11 +715,11 @@ func (g *Game) insertQuestion(ctx context.Context, playerID int, qt string,
 		maxAttempts = 1
 	}
 	res, err := g.DB.ExecContext(ctx, `
-		INSERT INTO rounds (player_id, question_type, media_id, user_id, options,
-		                    answer_ids, attempts, created_at, match_id)
+		INSERT INTO questions (player_id, question_type, media_id, user_id, options,
+		                    answer_ids, attempts, created_at, round_id)
 		VALUES (?, ?, NULLIF(?,0), NULLIF(?,0), ?, ?, 0, ?, NULLIF(?,0))`,
 		playerID, qt, mediaID, userID, string(optsJSON), string(ansJSON),
-		g.now().Format(time.RFC3339Nano), matchID)
+		g.now().Format(time.RFC3339Nano), roundID)
 	if err != nil {
 		return Question{}, err
 	}
@@ -748,7 +748,7 @@ func (g *Game) loadQuestion(ctx context.Context, roundID, playerID int) (Questio
 	)
 	err := g.DB.QueryRowContext(ctx, `
 		SELECT question_type, media_id, user_id, options, guessed_id
-		FROM rounds WHERE id = ? AND player_id = ?`, roundID, playerID).
+		FROM questions WHERE id = ? AND player_id = ?`, roundID, playerID).
 		Scan(&qt, &mediaID, &userID, &optsJSON, &guessed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Question{}, ErrRoundNotFound
@@ -759,7 +759,7 @@ func (g *Game) loadQuestion(ctx context.Context, roundID, playerID int) (Questio
 	var optionIDs, answerIDs []int
 	_ = json.Unmarshal([]byte(optsJSON), &optionIDs)
 	var ansJSON string
-	_ = g.DB.QueryRowContext(ctx, `SELECT answer_ids FROM rounds WHERE id = ?`, roundID).Scan(&ansJSON)
+	_ = g.DB.QueryRowContext(ctx, `SELECT answer_ids FROM questions WHERE id = ?`, roundID).Scan(&ansJSON)
 	_ = json.Unmarshal([]byte(ansJSON), &answerIDs)
 	q := Question{
 		ID:          roundID,
@@ -883,7 +883,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 	err := g.DB.QueryRowContext(ctx, `
 		SELECT question_type, media_id, user_id, options, answer_ids, guessed_id,
 		       attempts, hint_fifty, hint_fingerprint, wrong_guesses
-		FROM rounds WHERE id = ? AND player_id = ?`, roundID, playerID).
+		FROM questions WHERE id = ? AND player_id = ?`, roundID, playerID).
 		Scan(&qt, &mediaID, &userID, &optsJSON, &ansJSON, &guessed,
 			&attempts, &hintFifty, &hintFP, &wrongJSON)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -955,14 +955,14 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 			}
 		}
 		if _, err := g.DB.ExecContext(ctx, `
-			UPDATE rounds SET guessed_id = ?, correct = 1, points = ?, answered_at = ?, attempts = ?
+			UPDATE questions SET guessed_id = ?, correct = 1, points = ?, answered_at = ?, attempts = ?
 			WHERE id = ? AND player_id = ? AND guessed_id IS NULL`,
 			guessID, points, now, attemptsNew, roundID, playerID); err != nil {
 			return GuessResult{}, err
 		}
 		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, true, points, streak, guessID)
 		if !isBonus {
-			_ = g.endMatchForRound(ctx, roundID)
+			_ = g.endRoundForQuestion(ctx, roundID)
 			anchor := 0
 			if qt == QWhoWatched {
 				anchor = guessID // the correct pick names the bonus anchor
@@ -981,7 +981,7 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 	}
 	if attemptsNew >= maxAttempts {
 		if _, err := g.DB.ExecContext(ctx, `
-			UPDATE rounds SET guessed_id = ?, correct = 0, points = 0, answered_at = ?,
+			UPDATE questions SET guessed_id = ?, correct = 0, points = 0, answered_at = ?,
 			       attempts = ?, wrong_guesses = ?
 			WHERE id = ? AND player_id = ? AND guessed_id IS NULL`,
 			guessID, now, attemptsNew, string(wrongJSONBytes), roundID, playerID); err != nil {
@@ -989,13 +989,13 @@ func (g *Game) SubmitGuess(ctx context.Context, roundID, playerID, guessID int) 
 		}
 		reveal := g.buildReveal(ctx, playerID, qt, mediaID, answerIDs, false, 0, 0, guessID)
 		if !isBonus {
-			_ = g.endMatchForRound(ctx, roundID)
+			_ = g.endRoundForQuestion(ctx, roundID)
 			reveal.Bonus = g.offerBonus(ctx, roundID, playerID, qt, mediaID, 0)
 		}
 		return GuessResult{Final: true, Bonus: isBonus, Reveal: reveal}, nil
 	}
 	if _, err := g.DB.ExecContext(ctx,
-		`UPDATE rounds SET attempts = ?, wrong_guesses = ? WHERE id = ? AND player_id = ?`,
+		`UPDATE questions SET attempts = ?, wrong_guesses = ? WHERE id = ? AND player_id = ?`,
 		attemptsNew, string(wrongJSONBytes), roundID, playerID); err != nil {
 		return GuessResult{}, err
 	}
@@ -1070,7 +1070,7 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt string, mediaID sql.NullInt64, bonusAnchor int) *BonusOffer {
 	var existing int
 	err := g.DB.QueryRowContext(ctx,
-		`SELECT id FROM rounds WHERE bonus_of = ?`, mainRoundID).Scan(&existing)
+		`SELECT id FROM questions WHERE bonus_of = ?`, mainRoundID).Scan(&existing)
 	if err == nil {
 		q, err := g.loadQuestion(ctx, existing, playerID)
 		if err != nil {
@@ -1086,7 +1086,7 @@ func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt str
 	switch qt {
 	case QWhichWatched:
 		var anchor int
-		_ = g.DB.QueryRowContext(ctx, `SELECT user_id FROM rounds WHERE id = ?`, mainRoundID).Scan(&anchor)
+		_ = g.DB.QueryRowContext(ctx, `SELECT user_id FROM questions WHERE id = ?`, mainRoundID).Scan(&anchor)
 		if b := g.buildBonusOtherTitleFor(ctx, mainRoundID, playerID, anchor, 0); b != nil {
 			return b
 		}
@@ -1098,7 +1098,7 @@ func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt str
 		if bonusAnchor == 0 {
 			var ansJSON string
 			_ = g.DB.QueryRowContext(ctx,
-				`SELECT answer_ids FROM rounds WHERE id = ?`, mainRoundID).Scan(&ansJSON)
+				`SELECT answer_ids FROM questions WHERE id = ?`, mainRoundID).Scan(&ansJSON)
 			var ids []int
 			_ = json.Unmarshal([]byte(ansJSON), &ids)
 			if len(ids) > 0 {
@@ -1155,7 +1155,7 @@ func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerI
 	// collide across namespaces (media 3 dropped because player 3 was an
 	// option). excludeMedia covers the title being asked about instead.
 	var mainQT string
-	_ = g.DB.QueryRowContext(ctx, `SELECT question_type FROM rounds WHERE id = ?`, mainRoundID).Scan(&mainQT)
+	_ = g.DB.QueryRowContext(ctx, `SELECT question_type FROM questions WHERE id = ?`, mainRoundID).Scan(&mainQT)
 	inMain := map[int]bool{}
 	if mainQT == QWhichWatched {
 		for _, id := range g.roundOptionIDs(ctx, mainRoundID) {
@@ -1213,7 +1213,7 @@ func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerI
 		prompt = "Bonus — what else has " + name + " watched?"
 	}
 	q, err := g.insertQuestion(ctx, playerID, QBonusOtherTitle, 0, anchorUser, ids,
-		candidates[:1], g.matchOfRound(ctx, mainRoundID))
+		candidates[:1], g.roundOfQuestion(ctx, mainRoundID))
 	if err != nil {
 		return nil
 	}
@@ -1251,7 +1251,7 @@ func (g *Game) buildBonusRequested(ctx context.Context, mainRoundID, playerID, m
 		return nil
 	}
 	q, err := g.insertQuestion(ctx, playerID, QBonusRequested, mediaID, 0, ids,
-		[]int{requester}, g.matchOfRound(ctx, mainRoundID))
+		[]int{requester}, g.roundOfQuestion(ctx, mainRoundID))
 	if err != nil {
 		return nil
 	}
@@ -1261,14 +1261,14 @@ func (g *Game) buildBonusRequested(ctx context.Context, mainRoundID, playerID, m
 
 func (g *Game) roundOptionIDs(ctx context.Context, roundID int) []int {
 	var optsJSON string
-	_ = g.DB.QueryRowContext(ctx, `SELECT options FROM rounds WHERE id = ?`, roundID).Scan(&optsJSON)
+	_ = g.DB.QueryRowContext(ctx, `SELECT options FROM questions WHERE id = ?`, roundID).Scan(&optsJSON)
 	var ids []int
 	_ = json.Unmarshal([]byte(optsJSON), &ids)
 	return ids
 }
 
 func (g *Game) linkBonus(ctx context.Context, bonusID, mainID int) {
-	_, _ = g.DB.ExecContext(ctx, `UPDATE rounds SET bonus_of = ? WHERE id = ?`, mainID, bonusID)
+	_, _ = g.DB.ExecContext(ctx, `UPDATE questions SET bonus_of = ? WHERE id = ?`, mainID, bonusID)
 }
 
 // ---------------------------------------------------------------- hints ----
@@ -1282,12 +1282,12 @@ func (g *Game) UseHint(ctx context.Context, roundID, playerID int) ([]Option, er
 	}
 	var used int
 	_ = g.DB.QueryRowContext(ctx,
-		`SELECT hint_fifty FROM rounds WHERE id = ?`, roundID).Scan(&used)
+		`SELECT hint_fifty FROM questions WHERE id = ?`, roundID).Scan(&used)
 	if used == 1 {
 		return nil, ErrHintUsed
 	}
 	if _, err := g.DB.ExecContext(ctx,
-		`UPDATE rounds SET hint_fifty = 1, hint_used = 1 WHERE id = ?`, roundID); err != nil {
+		`UPDATE questions SET hint_fifty = 1, hint_used = 1 WHERE id = ?`, roundID); err != nil {
 		return nil, err
 	}
 	answerSet := map[int]bool{}
@@ -1353,7 +1353,7 @@ func (g *Game) UseFingerprint(ctx context.Context, roundID, playerID int) (Finge
 	}
 	var used int
 	_ = g.DB.QueryRowContext(ctx,
-		`SELECT hint_fingerprint FROM rounds WHERE id = ?`, roundID).Scan(&used)
+		`SELECT hint_fingerprint FROM questions WHERE id = ?`, roundID).Scan(&used)
 	if used == 1 {
 		return Fingerprint{}, nil, ErrHintUsed
 	}
@@ -1380,7 +1380,7 @@ func (g *Game) UseFingerprint(ctx context.Context, roundID, playerID int) (Finge
 			continue
 		}
 		if _, err := g.DB.ExecContext(ctx,
-			`UPDATE rounds SET hint_fingerprint = 1, hint_used = 1 WHERE id = ?`, roundID); err != nil {
+			`UPDATE questions SET hint_fingerprint = 1, hint_used = 1 WHERE id = ?`, roundID); err != nil {
 			return Fingerprint{}, nil, err
 		}
 		var title, poster string
@@ -1406,7 +1406,7 @@ func (g *Game) hintContext(ctx context.Context, roundID, playerID int) (Question
 	var q Question
 	var guessed sql.NullInt64
 	err := g.DB.QueryRowContext(ctx,
-		`SELECT guessed_id FROM rounds WHERE id = ? AND player_id = ?`, roundID, playerID).Scan(&guessed)
+		`SELECT guessed_id FROM questions WHERE id = ? AND player_id = ?`, roundID, playerID).Scan(&guessed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, nil, ErrRoundNotFound
 	}
@@ -1422,7 +1422,7 @@ func (g *Game) hintContext(ctx context.Context, roundID, playerID int) (Question
 	}
 	wrongSet := map[int]bool{}
 	var wrongJSON sql.NullString
-	_ = g.DB.QueryRowContext(ctx, `SELECT wrong_guesses FROM rounds WHERE id = ?`, roundID).Scan(&wrongJSON)
+	_ = g.DB.QueryRowContext(ctx, `SELECT wrong_guesses FROM questions WHERE id = ?`, roundID).Scan(&wrongJSON)
 	if wrongJSON.Valid && wrongJSON.String != "" {
 		var wrong []int
 		_ = json.Unmarshal([]byte(wrongJSON.String), &wrong)
@@ -1440,7 +1440,7 @@ func (g *Game) hintContext(ctx context.Context, roundID, playerID int) (Question
 // chain; bonus rounds are transparent to it.
 func (g *Game) previousStreak(ctx context.Context, playerID, roundID int) int {
 	rows, err := g.DB.QueryContext(ctx, `
-		SELECT correct, attempts FROM rounds
+		SELECT correct, attempts FROM questions
 		WHERE player_id = ? AND guessed_id IS NOT NULL AND id < ?
 		  AND bonus_of IS NULL
 		ORDER BY created_at DESC, id DESC`, playerID, roundID)
@@ -1466,7 +1466,7 @@ func (g *Game) previousStreak(ctx context.Context, playerID, roundID int) int {
 func (g *Game) totalPoints(ctx context.Context, playerID int) int {
 	var total sql.NullInt64
 	_ = g.DB.QueryRowContext(ctx,
-		`SELECT sum(points) FROM rounds WHERE player_id = ?`, playerID).Scan(&total)
+		`SELECT sum(points) FROM questions WHERE player_id = ?`, playerID).Scan(&total)
 	return int(total.Int64)
 }
 
@@ -1474,7 +1474,7 @@ func (g *Game) totalPoints(ctx context.Context, playerID int) int {
 func (g *Game) HintState(ctx context.Context, roundID, playerID int) (fifty, fingerprint bool, err error) {
 	var f, fp int
 	err = g.DB.QueryRowContext(ctx,
-		`SELECT hint_fifty, hint_fingerprint FROM rounds WHERE id = ? AND player_id = ?`,
+		`SELECT hint_fifty, hint_fingerprint FROM questions WHERE id = ? AND player_id = ?`,
 		roundID, playerID).Scan(&f, &fp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, ErrRoundNotFound
@@ -1486,7 +1486,7 @@ func (g *Game) RoundOptions(ctx context.Context, roundID int) []Option {
 	var qt, optsJSON string
 	var userID sql.NullInt64
 	err := g.DB.QueryRowContext(ctx,
-		`SELECT question_type, options, user_id FROM rounds WHERE id = ?`, roundID).
+		`SELECT question_type, options, user_id FROM questions WHERE id = ?`, roundID).
 		Scan(&qt, &optsJSON, &userID)
 	if err != nil {
 		return nil

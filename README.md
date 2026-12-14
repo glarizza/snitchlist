@@ -5,23 +5,24 @@ A self-hosted party game that turns your media server history into quizzes:
 
 SnitchList syncs with your Plex stack — [Tautulli](https://tautulli.com) for
 watch history and [Seerr](https://docs.seerr.dev/) for requests — then deals
-short matches of quick questions ("Who watched this?", "Who missed it?",
-"Which of these did they watch?") with a bonus round each. Every match ends in
-a recap: match and all-time accuracy counts, your toughest question type, a
-"who are you most like?" peer comparison, and a house fact. Between matches
+short rounds of quick questions ("Who watched this?", "Who missed it?",
+"Which of these did they watch?"), each followed by a bonus question. Every
+round ends in a recap: round and all-time accuracy counts, your toughest
+question type, a "who are you most like?" peer comparison, and a house fact.
+Between rounds
 there's a leaderboard, a Hall of Achievements, and spoiler-free reveals.
 
 Your data never leaves your network. All integration is read-only.
 
-## How a match works
+## How a round works
 
-- A match is a handful of questions (default 5, configurable), each followed
+- A round is a handful of questions (default 5, configurable), each followed
   by a bonus.
 - Points shrink with each wrong guess and each hint; streaks of first-try
   answers build a best-streak stat.
 - The recap shows big all-time counts first (questions asked, correct,
-  missed, first-try, points, matches) with percentages as a secondary cue,
-  plus this match's own line.
+  missed, first-try, points, rounds) with percentages as a secondary cue,
+  plus this round's own line.
 - Questions prefer content you haven't been shown yet, so playtests stay
   fresh; a correct guess reveals only the option you picked, never the rest
   of the answer set.
@@ -65,7 +66,7 @@ The important ones:
 | `SYNC_INTERVAL` | `15m` | Seerr + watch sync cadence |
 | `ROUND_OPTIONS` | `6` | Options per question (min 4) |
 | `GUESSES_PER_ROUND` | `2` | Guesses before reveal (min 1) |
-| `MATCH_QUESTIONS` | `5` | Main questions per match (3..30) |
+| `ROUND_QUESTIONS` | `5` | Main questions per round (3..30) |
 | `REQUIRE_ADMIN_APPROVAL` | `0` | Park newly-synced users until an admin approves |
 | `TRUST_PROXY_HEADERS` | `0` | Trust `CF-Connecting-IP` for rate limits (Cloudflare tunnel) |
 | `SNITCHLIST_VERSION` | — | Image tag for `compose.release.yaml` (compose-only, not app config) |
