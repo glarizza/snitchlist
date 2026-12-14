@@ -426,7 +426,7 @@ func (a *App) renderError(w http.ResponseWriter, r *http.Request, msg string) {
 
 // joinNames renders a name list in readable English: "A", "A and B",
 // "A, B, and c" (Oxford comma for three or more). Deliberately simple —
-// no grammar engine, just legible lists (owner playtest feedback).
+// no grammar engine, just legible lists (playtest feedback).
 func joinNames(names []string) string {
 	switch len(names) {
 	case 0:

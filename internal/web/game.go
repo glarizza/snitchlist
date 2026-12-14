@@ -78,11 +78,17 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 		"user", sess.UserID, "round", q.ID, "type", q.Type, "options", len(q.Options))
 	fifty, fp := a.hintState(r, q.ID, sess.UserID)
 	view := a.buildRoundView(r, q)
-	view.ShowFifty = !fifty && len(q.Options) > 2
-	// who_didnt_watch has no "this person" to anchor the fingerprint hint.
-	view.ShowFingerprint = !fp && q.Type != game.QWhoDidntWatch
-	if view.Kind == "titles" {
+	view.ShowFifty = !fifty && len(q.Options) > 2 && game.FiftyHintOK(q.Type)
+	// hint availability is a registry property per type (spec
+	// 20261214-count-and-head-to-head, C7); who_didnt_watch and the
+	// one-shot matchup simply have no valid hint.
+	view.ShowFingerprint = !fp && game.FingerprintHintOK(q.Type)
+	switch view.Kind {
+	case "titles":
 		a.renderFragment(w, "round-titles.html", view)
+		return
+	case "matchup":
+		a.renderFragment(w, "round-matchup.html", view)
 		return
 	}
 	a.renderFragment(w, "round-players.html", view)
@@ -143,6 +149,33 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 		v.Negative = true
 	case game.QWhoRequested:
 		v.Kind, v.Prompt = "players", "Who requested this?"
+	case game.QHeadToHead:
+		v.Kind = "matchup" // side-by-side poster cards (round-matchup.html)
+		// Direction is derived at render time from the counts: if the
+		// correct option is the higher one, the question asked "more".
+		v.Prompt = "Which did MORE people watch?"
+		counts := map[int]int{}
+		for _, o := range q.Options {
+			var n int
+			_ = a.DB.QueryRowContext(r.Context(), `
+				SELECT COUNT(DISTINCT uw.user_id) FROM user_watched uw
+				JOIN users u ON u.id = uw.user_id
+				WHERE uw.media_id = ? AND uw.watched = 1
+				  AND u.deleted = 0 AND u.opted_out = 0`, o.ID).Scan(&n)
+			counts[o.ID] = n
+		}
+		if len(q.AnswerIDs) > 0 {
+			correct := counts[q.AnswerIDs[0]]
+			other := -1
+			for _, o := range q.Options {
+				if o.ID != q.AnswerIDs[0] {
+					other = o.ID
+				}
+			}
+			if other != -1 && correct < counts[other] {
+				v.Prompt = "Which did FEWER people watch?"
+			}
+		}
 	case game.QWhichWatched:
 		v.Kind = "titles"
 		var name string
@@ -225,7 +258,7 @@ func (a *App) handleHint(w http.ResponseWriter, r *http.Request) {
 	a.renderFragment(w, "options.html", hintView{
 		RoundID: roundID, Options: options,
 		ShowFifty:       false,
-		ShowFingerprint: !fp && qt != game.QWhoDidntWatch,
+		ShowFingerprint: !fp && game.FingerprintHintOK(qt),
 	})
 }
 
@@ -334,8 +367,8 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		view := hintView{
 			RoundID: roundID, Options: reveal.Remaining,
 			AttemptsLeft:    reveal.AttemptsLeft,
-			ShowFifty:       !fifty && len(reveal.Remaining) > 2,
-			ShowFingerprint: !fp && qt != game.QWhoDidntWatch,
+			ShowFifty:       !fifty && len(reveal.Remaining) > 2 && game.FiftyHintOK(qt),
+			ShowFingerprint: !fp && game.FingerprintHintOK(qt),
 		}
 		a.fillHintMedia(r, roundID, &view)
 		a.renderFragment(w, "wrongguess.html", view)
@@ -440,12 +473,28 @@ func (a *App) handleAbout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
 		return
 	}
-	var mediaID int
+	var qMedia sql.NullInt64
 	err = a.DB.QueryRowContext(r.Context(),
-		`SELECT media_id FROM questions WHERE id = ? AND player_id = ?`, roundID, sess.UserID).Scan(&mediaID)
+		`SELECT media_id FROM questions WHERE id = ? AND player_id = ?`, roundID, sess.UserID).Scan(&qMedia)
 	if err != nil {
 		http.Error(w, "round not found", http.StatusNotFound)
 		return
+	}
+	mediaID := int(qMedia.Int64)
+	// Matchup questions carry no single media_id: each card's about button
+	// names the title it was asked about. The override must be one of the
+	// question's own options — no arbitrary lookups through this endpoint.
+	if override, oerr := strconv.Atoi(r.FormValue("media_id")); oerr == nil && override != 0 && mediaID == 0 {
+		var optsJSON string
+		_ = a.DB.QueryRowContext(r.Context(),
+			`SELECT options FROM questions WHERE id = ?`, roundID).Scan(&optsJSON)
+		var ids []int
+		_ = json.Unmarshal([]byte(optsJSON), &ids)
+		for _, id := range ids {
+			if id == override {
+				mediaID = override
+			}
+		}
 	}
 	var (
 		title     string

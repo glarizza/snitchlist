@@ -1,5 +1,7 @@
 # SnitchList
 
+[![ci](https://github.com/glarizza/snitchlist/actions/workflows/ci.yml/badge.svg)](https://github.com/glarizza/snitchlist/actions/workflows/ci.yml)
+
 A self-hosted party game that turns your media server watch and request history into quizzes:
 **Who watched what? And who requested it?**
 
@@ -96,8 +98,8 @@ The important ones:
   users, custom display names, or watch facts.
 - Logs carry forensic context — client IP, user agent, request id — so an
   incident can be reconstructed; container logs are rotation-capped (10m × 3
-  files). Player IPs therefore appear in logs: a house-internal trade-off
-  owners should understand before exposing the app beyond their network.
+  files). Player IPs therefore appear in logs: a trade-off the operator
+  should understand before exposing the app beyond their network.
 
 ## Admin
 

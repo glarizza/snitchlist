@@ -1,7 +1,7 @@
 // Package content is SnitchList's content registry: the single place where
 // "Did you know?" facts, onboarding tips, and question-type display names
 // live. Adding content means adding a table entry here — no new code paths
-// elsewhere (owner request, 2026-12-13).
+// elsewhere (feedback, 2026-12-13).
 package content
 
 import (
@@ -26,9 +26,9 @@ type Fact struct {
 // early on. MinRounds gates it: the tip only appears once the player has
 // finished at least that many matches.
 type Tip struct {
-	ID         string
+	ID        string
 	MinRounds int
-	Text       string
+	Text      string
 }
 
 // Facts is the computed-fact table. Order matters: Pick() rotates by match
@@ -44,24 +44,24 @@ func Facts() []Fact {
 	}
 }
 
-// Tips is the onboarding table. The hint tip is the owner's first request:
+// Tips is the onboarding table. The hint tip is the first-requested tip:
 // teach the two hint types and their point cost.
 func Tips() []Tip {
 	return []Tip{
 		{
-			ID:         "hints",
+			ID:        "hints",
 			MinRounds: 1,
-			Text:       "Two hints exist: 50/50 trims half the wrong answers, and the fingerprint shows one thing this person also watched — each one trims your round's points.",
+			Text:      "Two hints exist: 50/50 trims half the wrong answers, and the fingerprint shows one thing this person also watched — each one trims your round's points.",
 		},
 		{
-			ID:         "chips",
+			ID:        "chips", // internal key; player-facing copy says "question types"
 			MinRounds: 1,
-			Text:       "Chips decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list.",
+			Text:      "Question types, decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list, Matchup? = which of the two titles more (or fewer) people watched.",
 		},
 		{
-			ID:         "bonus",
+			ID:        "bonus",
 			MinRounds: 2,
-			Text:       "Every main question hides a bonus worth 25 points — often a question about the very person the main question was about.",
+			Text:      "Every main question hides a bonus worth 25 points — sometimes about the very person the main question was about, sometimes about a different title or how many people watched it.",
 		},
 	}
 }
@@ -97,7 +97,7 @@ func Pick(roundID, matches int) (Fact, Tip, int) {
 
 // ---------------------------------------------------------------- type names --
 
-// TypeName maps a question-type slug to its display name (owner-approved
+// TypeName maps a question-type slug to its display name (approved
 // 2026-12-13: Seen / Missed / Which?). Unknown slugs fall back to the slug
 // itself so new question types never crash a template.
 func TypeName(slug string) string {
@@ -105,11 +105,15 @@ func TypeName(slug string) string {
 	case "who_watched":
 		return "Seen"
 	case "who_didnt_watch":
-		return "Unseen"   // owner 20261214: "Missed" read as "you missed the question"
+		return "Unseen" // playtest feedback 20261214: "Missed" read as "you missed the question"
 	case "which_watched":
 		return "Which?"
 	case "who_requested":
-		return "Requested?"  // owner 20261214: Seerr's word is "request"
+		return "Requested?" // owner 20261214: Seerr's word is "request"
+	case "head_to_head":
+		return "Matchup?"
+	case "bonus_count":
+		return "How many?"
 	case "bonus_other_requested":
 		return "Other requests?"
 	default:

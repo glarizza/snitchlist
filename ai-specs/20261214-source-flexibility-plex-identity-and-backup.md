@@ -31,7 +31,7 @@ backup/restore.
    administers by Seerr id today purely because it was the first
    integration; nothing in the game requires it.
 3. **Preferred names die with the database.** `display_name_override`
-   (what the house calls each player) survives a history reset but not a
+   (what each player is called) survives a history reset but not a
    volume wipe / fresh DB / corruption restore. Re-entering every housemate
   's preferred name is manual labor the owner wants a one-click undo for.
 
@@ -79,7 +79,7 @@ backup/restore.
   `ADMIN_PLEX_IDS` (exact, stable fallback). `isAdmin` checks those first,
   then `is_game_admin`, then the legacy Seerr bit (`is_admin`, only
   meaningful while Seerr is configured). **`ADMIN_SEERR_IDS` is cut** —
-  the owner is its only consumer and the house stack's env is updated in
+  the owner is its only consumer and the deployment's env is updated in
   the same rollout (ops-repo commit alongside the image bump).
 - Admin UI and audit rows display/record the Plex username where they
   previously showed a Seerr id.
@@ -125,7 +125,7 @@ backup/restore.
   controls; every import writes an audit row (`import_preferences`, target
   = actor, detail = counts applied/skipped).
 - README privacy note: the export contains player identifiers and is
-  house-internal data; treat the file like a password.
+  private deployment data; treat the file like a password.
 
 ## Files to touch
 
@@ -201,7 +201,7 @@ backup/restore.
 ## Release plan
 
 Three commits, three minors, in order: v0.16.0 (WS1), v0.17.0 (WS2),
-v0.18.0 (WS3). Each passes the full gate and deploys local-first; the house
+v0.18.0 (WS3). Each passes the full gate and deploys local-first; the deployment
 instance flips once per minor with the ops-repo env change bundled into
 WS1's rollout.
 ## Approved decisions (owner, 2026-12-14)
@@ -225,7 +225,7 @@ WS1's rollout.
   workstream; individual parts are committed and tested locally only. A
   single minor bump to **v0.16.0** covers everything once the owner is
   happy with local dev and testing. The three-minor release plan above is
-  superseded; house deployment waits for the owner's milestone call.
+  superseded; the deployment waits for the release call.
 
 ## Addendum — request terminology (owner, 2026-12-14, during local playtest)
 

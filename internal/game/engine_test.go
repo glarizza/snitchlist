@@ -1520,7 +1520,9 @@ func TestTautulliOnlyDealsWatchQuestions(t *testing.T) {
 			t.Fatalf("Tautulli-only world dealt a request question")
 		}
 		switch q.Type {
-		case QWhoWatched, QWhichWatched, QWhoDidntWatch:
+		case QWhoWatched, QWhichWatched, QWhoDidntWatch, QHeadToHead:
+			// head_to_head is watch-fact-native (counts from user_watched),
+			// so it is a legitimate watch question in a Tautulli-only world.
 		default:
 			t.Fatalf("unexpected type %q", q.Type)
 		}
@@ -1660,7 +1662,14 @@ func TestWhoRequestedMainBonusNilWithoutOtherRequests(t *testing.T) {
 	b := g.offerBonus(ctx, q.ID, 1, QWhoRequested,
 		sql.NullInt64{Int64: int64(q.MediaID), Valid: true}, 0)
 	if b != nil {
-		t.Fatalf("bonus offered (%d) with no honest grain left", b.RoundID)
+		// The request-grain ladder has no honest rung here; the only
+		// legitimate fallback is the count bonus, which asks about a
+		// DIFFERENT title (spec 20261214-count-and-head-to-head).
+		var qt string
+		_ = db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&qt)
+		if qt != QBonusCount {
+			t.Fatalf("bonus offered with grain %q; only %q is honest here", qt, QBonusCount)
+		}
 	}
 }
 
@@ -1702,8 +1711,9 @@ func TestWatchMainBonusOtherRequestedRung(t *testing.T) {
 // mains stay a minority over many deals.
 func TestRequestedMainShareWeighted(t *testing.T) {
 	db := testDB(t)
-	seedGameWorld(t, db, 4, 4) // watch facts
-	for m := 1; m <= 4; m++ {  // ... and request material
+	seedGameWorld(t, db, 4, 10) // watch facts; ten movies so a round can
+	// fill even though head_to_head deals consume two subjects at once
+	for m := 1; m <= 4; m++ { // ... and request material
 		seedRequestPair(t, db, 100+m, m, m%4+1, m)
 	}
 	g := newGame(t, db)
@@ -1753,30 +1763,46 @@ func TestDedupAndConsecutiveGuard(t *testing.T) {
 	if _, err := g.StartRound(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
+	// Deal until the round runs dry gracefully. With head_to_head in the
+	// rotation a single deal can consume two titles (its two options), so
+	// the round may end after fewer questions than the configured length —
+	// what must never happen is a repeat of content inside one round.
 	seen := map[int]bool{}
-	var lastMedia int
-	for i := 0; i < 2; i++ {
+	dry := false
+	for i := 0; i < 4; i++ {
 		q, err := g.NewQuestion(ctx, 1)
 		if err != nil {
-			t.Fatalf("deal %d: %v", i, err)
+			dry = true
+			break
 		}
-		if seen[q.MediaID] {
-			t.Fatalf("subject %d dealt twice in one round", q.MediaID)
+		// subjects and title-namespace options both count as presented
+		content := []int{}
+		if q.MediaID != 0 {
+			content = append(content, q.MediaID)
 		}
-		seen[q.MediaID] = true
-		lastMedia = q.MediaID
+		if q.Type == QHeadToHead || q.Type == QWhichWatched {
+			for _, o := range q.Options {
+				if o.Kind == "media" {
+					content = append(content, o.ID)
+				}
+			}
+		}
+		for _, id := range content {
+			if seen[id] {
+				t.Fatalf("content %d presented twice in one round", id)
+			}
+			seen[id] = true
+		}
 		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Pool exhausted for this round: graceful error, not a repeat.
-	if _, err := g.NewQuestion(ctx, 1); err == nil {
-		t.Fatal("dealt a repeat after the pool dried up")
+	if !dry {
+		t.Fatal("round never ran dry in a two-title world")
 	}
 	// Cross-round variety is freshness's job (presented subjects order
 	// last); the next round may still deal after a recap break. What must
 	// never happen is a repeat inside one round — asserted above.
-	_ = lastMedia
 }
 
 // TestRecapIncludesRequestedType: the recap's type rows must list the
@@ -1916,4 +1942,253 @@ func TestUseHintPersistsReduction(t *testing.T) {
 			break
 		}
 	}
+}
+
+// --- count & head-to-head questions (spec 20261214-count-and-head-to-head) ---
+
+func seedCountWorld(t *testing.T, db *sql.DB) *Game {
+	t.Helper()
+	for u := 1; u <= 4; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'P' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// media with watcher counts 0,0,1,1,2,2,3,4: every bucket populated.
+	watchers := map[int][]int{1: {}, 2: {}, 3: {1}, 4: {2}, 5: {1, 2}, 6: {3, 4}, 7: {1, 2, 3}, 8: {1, 2, 3, 4}}
+	for m := 1; m <= 8; m++ {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', 'M' || ?, 2021, '2026-12-11T00:00:00Z')`, m, 200+m, m); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range watchers[m] {
+			if _, err := db.Exec(`INSERT INTO user_watched
+				(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+				VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+				u, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	g := newGame(t, db)
+	if _, err := g.StartRound(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func TestCountBonusBucketWeights(t *testing.T) {
+	db := testDB(t)
+	g := seedCountWorld(t, db)
+	ctx := context.Background()
+	counts := map[int]int{}
+	deals := 300
+	for i := 0; i < deals; i++ {
+		b := g.buildBonusCountFor(ctx, 1, 1, 0)
+		if b == nil {
+			t.Fatal("no count bonus offered")
+		}
+		if len(b.Options) != bonusOptions {
+			t.Fatalf("count bonus options = %d, want %d", len(b.Options), bonusOptions)
+		}
+		// answer = the numeric option equal to the title's real count
+		var ansID int
+		var ansJSON string
+		_ = db.QueryRow(`SELECT answer_ids FROM questions WHERE id = ?`, b.RoundID).Scan(&ansJSON)
+		var ids []int
+		_ = json.Unmarshal([]byte(ansJSON), &ids)
+		if len(ids) != 1 {
+			t.Fatalf("answer ids = %v", ids)
+		}
+		ansID = ids[0]
+		if ansID < numericIDOffset {
+			t.Fatalf("numeric option id %d outside synthetic space", ansID)
+		}
+		value := ansID - numericIDOffset
+		// the answered value must be one of the four displayed integers
+		found := false
+		for _, o := range b.Options {
+			if o.ID == ansID {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("answer %d not among options %v", ansID, b.Options)
+		}
+		counts[countBucket(value)]++
+	}
+	// Designed shape beats the catalog's natural one: 3+ (weight 30) must
+	// out-deal zero (weight 20) over 300 draws.
+	if counts[3] <= counts[0] {
+		t.Fatalf("answer buckets not weighted as designed: %v", counts)
+	}
+	for bucket, n := range counts {
+		t.Logf("bucket %d: %d", bucket, n)
+	}
+}
+
+func TestHeadToHeadOneShotAndWindow(t *testing.T) {
+	db := testDB(t)
+	for u := 1; u <= 4; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'P' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at) VALUES (5, 'P5', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	// counts 4 vs 5: inside the fairness window; and a 0-vs-5 blowout pair
+	// that must never be offered.
+	watchers := map[int][]int{1: {1, 2, 3, 4}, 2: {1, 2, 3, 4, 5}, 3: {}}
+	names := map[int]string{1: "Close A", 2: "Close B", 3: "Blowout"}
+	for m, ws := range watchers {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', ?, 2021, '2026-12-11T00:00:00Z')`, m, 300+m, names[m]); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range ws {
+			if _, err := db.Exec(`INSERT INTO user_watched
+				(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+				VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+				u, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	g := newGame(t, db)
+	ctx := context.Background()
+	if !g.structureAvailable(ctx, QHeadToHead) {
+		t.Fatal("head_to_head unavailable with a 4-vs-5 pair")
+	}
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	q, err := g.buildHeadToHead(ctx, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q.Options) != 2 {
+		t.Fatalf("matchup options = %d, want 2", len(q.Options))
+	}
+	if q.MaxAttempts != 1 {
+		t.Fatalf("matchup MaxAttempts = %d, want 1 (one-shot)", q.MaxAttempts)
+	}
+	// A wrong first guess IS the answer: finalizes at zero, no retry.
+	wrong := q.Options[0].ID
+	if wrong == q.AnswerIDs[0] {
+		wrong = q.Options[1].ID
+	}
+	res, err := g.SubmitGuess(ctx, q.ID, 1, wrong)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Final || res.Reveal.Points != 0 || res.Reveal.Correct {
+		t.Fatalf("wrong first guess: final=%v points=%d correct=%v", res.Final, res.Reveal.Points, res.Reveal.Correct)
+	}
+	if !strings.Contains(res.Reveal.MatchupCounts, " vs. ") {
+		t.Fatalf("matchup reveal missing counts: %q", res.Reveal.MatchupCounts)
+	}
+}
+
+func TestHeadToHeadUnavailableOnBlowouts(t *testing.T) {
+	db := testDB(t)
+	for u := 1; u <= 5; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'P' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for m, ws := range map[int][]int{1: {}, 2: {1, 2, 3, 4, 5}} {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', 'M' || ?, 2021, '2026-12-11T00:00:00Z')`, m, 400+m, m); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range ws {
+			if _, err := db.Exec(`INSERT INTO user_watched
+				(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+				VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+				u, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	g := newGame(t, db)
+	if g.structureAvailable(context.Background(), QHeadToHead) {
+		t.Fatal("0-vs-5 blowout must not make head_to_head available")
+	}
+}
+
+// The recap's by-type rows must list every main grain, including the new
+// head-to-head (playtest 2026-12-14: round #3 played a matchup and the
+// recap showed no row for it).
+func TestRecapIncludesHeadToHead(t *testing.T) {
+	for seed := 1; seed <= 30; seed++ {
+		db := testDB(t)
+		ctx := context.Background()
+		for u := 1; u <= 4; u++ {
+			if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+				VALUES (?, 'P' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		counts := map[int][]int{
+			1: {1, 2, 3, 4}, 2: {1, 2, 3, 4}, 3: {1, 2, 3}, 4: {1, 2, 3},
+			5: {1, 2}, 6: {1, 2}, 7: {1}, 8: {2}, 9: {}, 10: {},
+			11: {1, 2, 3, 4}, 12: {1, 2, 3},
+		}
+		for m, ws := range counts {
+			if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+				VALUES (?, ?, 'movie', 'M' || ?, 2021, '2026-12-11T00:00:00Z')`, m, 500+m, m); err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range ws {
+				if _, err := db.Exec(`INSERT INTO user_watched
+					(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+					VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+					u, m); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		g := &Game{DB: db, Rand: rand.New(rand.NewSource(int64(seed))), Options: 6}
+		if _, err := g.StartRound(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		dealtH2H := false
+		for i := 0; i < 6; i++ {
+			q, err := g.NewQuestion(ctx, 1)
+			if err != nil {
+				break
+			}
+			if q.Type == QHeadToHead {
+				dealtH2H = true
+			}
+			if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !dealtH2H {
+			continue // rotation didn't offer it this seed; try the next
+		}
+		r, err := g.RoundRecap(ctx, 1)
+		if err != nil {
+			t.Fatalf("seed %d: recap: %v", seed, err)
+		}
+		for _, row := range r.Types {
+			if row.Type != QHeadToHead {
+				continue
+			}
+			if row.RoundTotal < 1 {
+				t.Fatalf("seed %d: h2h row without a this-round count", seed)
+			}
+			if row.Label != "Matchup?" {
+				t.Fatalf("seed %d: h2h label = %q", seed, row.Label)
+			}
+			t.Logf("seed %d: h2h row ok (%d this round)", seed, row.RoundTotal)
+			return
+		}
+		t.Fatalf("seed %d: dealt a head_to_head but the recap has no row for it", seed)
+	}
+	t.Fatal("no seed in 1..30 ever dealt a head_to_head; test world is wrong")
 }
