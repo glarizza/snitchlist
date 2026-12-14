@@ -14,6 +14,17 @@ there's a leaderboard, a Hall of Achievements, and spoiler-free reveals.
 
 Your data never leaves your network. All integration is read-only.
 
+## A look around
+
+A few screens from a live house. Rounds deal one question at a time; a
+correct guess immediately offers a bonus drawn from the same watch facts.
+
+| | |
+|---|---|
+| **Reveal, with a bonus attached**<br>![](docs/screenshots/reveal-bonus.png) | **Bonus: which other title did they watch?**<br>![](docs/screenshots/bonus-other-title.png) |
+| **Missed bonus**<br>![](docs/screenshots/reveal-bonus-miss.png) | **Leaderboard**<br>![](docs/screenshots/leaderboard.png) |
+| **Settings: opt-out, hiding, your data**<br>![](docs/screenshots/settings.png) | **Admin: sync, history reset, preference backup**<br>![](docs/screenshots/admin.png) |
+
 ## How a round works
 
 - A round is a handful of questions (default 5, configurable), each followed
