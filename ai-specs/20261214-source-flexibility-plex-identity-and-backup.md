@@ -1,6 +1,8 @@
 # Source flexibility, Plex-identity-first users, and preference backup/restore
 
-Status: **PROPOSED — awaiting owner approval 2026-12-14.** Not implemented.
+Status: **APPROVED by owner 2026-12-14; shipped as v0.17.0 (2026-12-14).**
+The three-minor release plan below was superseded by the owner's single-
+milestone rule: everything lands in v0.17.0 at once.
 Owner instruction (paraphrased from the conversation, 2026-12-14): the game
 should run on Seerr alone (request questions), Tautulli alone (watch
 questions), or both; identity should be anchored on Plex ("that's kind of

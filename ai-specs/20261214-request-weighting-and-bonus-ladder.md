@@ -1,8 +1,8 @@
 # Request-question weighting & bonus-ladder repair
 
 Status: **APPROVED by owner 2026-12-14** ("Yep, looks good at first glance,
-let's give it a shot"). Implemented test-first, local-only, ahead of the
-single v0.17.0 milestone release. Owner naming decisions folded in the same
+let's give it a shot"); shipped as v0.17.0 (2026-12-14) after playtest
+iterations. Owner naming decisions folded in the same
 approval: the request main chip is **Requested?** (Seerr's word is
 "request", not "asked") and the who-didn't-watch chip is **Unseen** (owner:
 "Missed" read as "you missed this question", not "you missed this show";
