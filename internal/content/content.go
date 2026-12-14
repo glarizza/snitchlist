@@ -54,14 +54,14 @@ func Tips() []Tip {
 			Text:      "Two hints exist: 50/50 trims half the wrong answers, and the fingerprint shows one thing this person also watched — each one trims your round's points.",
 		},
 		{
-			ID:        "chips",
+			ID:        "chips", // internal key; player-facing copy says "question types"
 			MinRounds: 1,
-			Text:      "Chips decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list.",
+			Text:      "Question types, decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list, Matchup? = which of the two titles more (or fewer) people watched.",
 		},
 		{
 			ID:        "bonus",
 			MinRounds: 2,
-			Text:      "Every main question hides a bonus worth 25 points — often a question about the very person the main question was about.",
+			Text:      "Every main question hides a bonus worth 25 points — sometimes about the very person the main question was about, sometimes about a different title or how many people watched it.",
 		},
 	}
 }
