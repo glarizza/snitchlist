@@ -1328,7 +1328,7 @@ func TestPresentedMediaDrivesFreshness(t *testing.T) {
 	}
 
 	// An unseen title leads the pool while unseen titles exist.
-	titles, err := g.eligibleTitles(ctx, 1)
+	titles, err := g.eligibleTitles(ctx, 1, 0)
 	if err != nil || len(titles) == 0 {
 		t.Fatalf("eligibleTitles: %v", err)
 	}
@@ -1808,4 +1808,33 @@ func TestRecapIncludesRequestedType(t *testing.T) {
 		}
 	}
 	t.Error("recap type rows missing the requested question type")
+}
+
+// TestNoRepeatSubjectWithinRound: the same title must not be dealt twice
+// in one round even when the eligible pool is tiny (playtest: "Send Help"
+// asked twice, correct answer differed because the option sets did).
+func TestNoRepeatSubjectWithinRound(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 3, 2) // Seerr-only: requested is the only type
+	seedRequestPair(t, db, 1, 1, 2, 1)
+	seedRequestPair(t, db, 2, 2, 3, 2)
+	g := newGame(t, db)
+	ctx := context.Background()
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int]bool{}
+	for i := 0; i < 2; i++ {
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			t.Fatalf("deal %d: %v", i, err)
+		}
+		if seen[q.MediaID] {
+			t.Fatalf("subject %d dealt twice in one round", q.MediaID)
+		}
+		seen[q.MediaID] = true
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

@@ -364,7 +364,7 @@ func (g *Game) unrequestedTitlesBy(ctx context.Context, userID int, limit int,
 
 // eligibleTitles returns media ids with at least one active watcher,
 // unseen-by-this-player first, random within each group.
-func (g *Game) eligibleTitles(ctx context.Context, playerID int) ([]int, error) {
+func (g *Game) eligibleTitles(ctx context.Context, playerID, roundID int) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT m.id FROM media m
 		WHERE m.meta_synced_at IS NOT NULL
@@ -372,7 +372,10 @@ func (g *Game) eligibleTitles(ctx context.Context, playerID int) ([]int, error) 
 			SELECT 1 FROM user_watched uw JOIN users u ON u.id = uw.user_id
 			WHERE uw.media_id = m.id AND uw.watched = 1
 			  AND u.deleted = 0 AND u.opted_out = 0)
-		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID)
+		  AND m.id NOT IN (SELECT q2.media_id FROM questions q2
+		                   WHERE q2.player_id = ? AND q2.round_id = ?
+		                     AND q2.media_id IS NOT NULL)
+		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID, playerID, roundID)
 	if err != nil {
 		return nil, err
 	}
@@ -629,7 +632,7 @@ func (g *Game) pickFrom(ctx context.Context, pool []int, n int, exclude map[int]
 }
 
 func (g *Game) buildWhoWatched(ctx context.Context, playerID, roundID int) (Question, error) {
-	titles, err := g.eligibleTitles(ctx, playerID)
+	titles, err := g.eligibleTitles(ctx, playerID, roundID)
 	if err != nil || len(titles) == 0 {
 		return Question{}, ErrNoRounds
 	}
@@ -682,7 +685,7 @@ func (g *Game) buildWhoWatched(ctx context.Context, playerID, roundID int) (Ques
 // requestedTitles returns media ids with a live request, fresh-first then
 // random — the request-grain analogue of eligibleTitles for installs
 // without Tautulli watch data (spec 20261214 WS2).
-func (g *Game) requestedTitles(ctx context.Context, playerID int) ([]int, error) {
+func (g *Game) requestedTitles(ctx context.Context, playerID, roundID int) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT m.id FROM media m
 		WHERE m.meta_synced_at IS NOT NULL
@@ -690,7 +693,10 @@ func (g *Game) requestedTitles(ctx context.Context, playerID int) ([]int, error)
 			SELECT 1 FROM requests r JOIN users u ON u.id = r.requested_by
 			WHERE r.media_id = m.id AND r.deleted = 0 AND r.status <> 3
 			  AND u.deleted = 0 AND u.opted_out = 0)
-		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID)
+		  AND m.id NOT IN (SELECT q2.media_id FROM questions q2
+		                   WHERE q2.player_id = ? AND q2.round_id = ?
+		                     AND q2.media_id IS NOT NULL)
+		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`, playerID, playerID, roundID)
 	if err != nil {
 		return nil, err
 	}
@@ -710,7 +716,7 @@ func (g *Game) requestedTitles(ctx context.Context, playerID int) ([]int, error)
 // question. The answer is the first live requester (the honest grain: the
 // person who put it on the list); decoys are other active players.
 func (g *Game) buildWhoRequested(ctx context.Context, playerID, roundID int) (Question, error) {
-	titles, err := g.requestedTitles(ctx, playerID)
+	titles, err := g.requestedTitles(ctx, playerID, roundID)
 	if err != nil || len(titles) == 0 {
 		return Question{}, ErrNoRounds
 	}
@@ -770,6 +776,23 @@ func (g *Game) buildWhichWatched(ctx context.Context, playerID, roundID int) (Qu
 	if err != nil || len(watched) < 2 {
 		return Question{}, ErrNoRounds
 	}
+	// Titles already dealt this round are off the menu: the same subject
+	// twice in one round reads as a duplicate question (playtest).
+	roundSeen := map[int]bool{}
+	rrows, err := g.DB.QueryContext(ctx, `
+		SELECT media_id FROM questions
+		WHERE player_id = ? AND round_id = ? AND media_id IS NOT NULL`,
+		playerID, roundID)
+	if err != nil {
+		return Question{}, err
+	}
+	for rrows.Next() {
+		var id int
+		if err := rrows.Scan(&id); err == nil {
+			roundSeen[id] = true
+		}
+	}
+	rrows.Close()
 	// Answers prefer titles this player has not been shown before — the
 	// same two answers recycling is the "same questions over and over"
 	// feeling (playtest). Presented ones only top up when fresh runs out.
@@ -779,6 +802,9 @@ func (g *Game) buildWhichWatched(ctx context.Context, playerID, roundID int) (Qu
 	}
 	var fresh, seenWatched []int
 	for _, t := range watched {
+		if roundSeen[t] {
+			continue
+		}
 		if presented[t] {
 			seenWatched = append(seenWatched, t)
 		} else {
@@ -789,6 +815,11 @@ func (g *Game) buildWhichWatched(ctx context.Context, playerID, roundID int) (Qu
 	if len(answerTitles) < 2 {
 		answerTitles = append(answerTitles,
 			g.pickFrom(ctx, seenWatched, 2-len(answerTitles), nil)...)
+	}
+	// Round-dedup can empty the candidate list; deal nothing rather than
+	// a question with no honest answer set.
+	if len(answerTitles) == 0 {
+		return Question{}, ErrNoRounds
 	}
 	decoys, err := g.unwatchedTitlesBy(ctx, userID, g.optionCount(), presented)
 	if err != nil {
@@ -818,10 +849,13 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID, roundID int) (Q
 		JOIN users u ON u.id = uw.user_id
 		JOIN media m ON m.id = uw.media_id AND m.meta_synced_at IS NOT NULL
 		WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0
+		  AND uw.media_id NOT IN (SELECT q2.media_id FROM questions q2
+		                          WHERE q2.player_id = ? AND q2.round_id = ?
+		                        AND q2.media_id IS NOT NULL)
 		GROUP BY uw.media_id
 		HAVING count(DISTINCT uw.user_id) >= %d
 		ORDER BY (`+presentedSubquery+`) ASC, RANDOM() LIMIT 1`,
-		minInversionViewers), playerID).Scan(&mediaID)
+		minInversionViewers), playerID, playerID, roundID).Scan(&mediaID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Question{}, ErrNoRounds
 	}
