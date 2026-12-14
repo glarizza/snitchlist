@@ -104,6 +104,9 @@ jobs:
         if: ${{ !inputs.dry_run }}
         run: |
           v="${{ steps.version.outputs.version }}"
+          # Annotated tags need a committer identity; runners have none.
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor }}@users.noreply.github.com"
           git tag -a "v$v" -m "Release v$v - dispatched by @${{ github.actor }} via workflow_dispatch"
           git push origin "v$v"
           {
