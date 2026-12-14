@@ -488,7 +488,7 @@ this design doc in favor of individual issues.
   to ~5/s, `/healthz`, self-probing Docker healthcheck, multi-stage Dockerfile
   (distroless runtime, 12.9 MB), compose + Makefile. TDD throughout; all tests
   pass with `go test -race`, in-container and on host.
-  Live verification against gibson Seerr (`https://overseerr.example.com`):
+  Live verification against a Seerr instance (`https://overseerr.example.com`):
   26 users, 788 requests, 725 media synced; container reports `healthy`.
   Scrubbed fixture capture committed to `testdata/seerr/` (26 users, 8 request
   pages, metadata samples). One fix found by dogfooding: metadata throttle was
