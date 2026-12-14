@@ -132,7 +132,7 @@ needed for forensics and privacy-negative), metrics dashboards.
 ## Risks
 
 - **Logs now contain player IPs and user agents.** Accepted by the owner
-  (house-internal deployment, forensic purpose); disclosed in the README
+  (a local deployment, forensic purpose); disclosed in the README
   privacy section.
 - Enriched log lines grow volume (~2× bytes per line); at deployment traffic
   levels (hundreds of requests/day) this is irrelevant, and rotation caps it.

@@ -125,7 +125,7 @@ backup/restore.
   controls; every import writes an audit row (`import_preferences`, target
   = actor, detail = counts applied/skipped).
 - README privacy note: the export contains player identifiers and is
-  house-internal data; treat the file like a password.
+  private deployment data; treat the file like a password.
 
 ## Files to touch
 
