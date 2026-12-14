@@ -36,7 +36,7 @@ Constraints discovered during recon (2026-12-14), recorded here so they are
 not re-litigated:
 
 - **Maintainerr does not delete Seerr requests.** Verified against three
-  never-watched seasons the house bot removed from the Plex library: the Seerr
+  never-watched seasons the cleanup bot removed from the Plex library: the Seerr
   request rows survive (per-id 200, status 5) with the media object attached;
   only the library files go. SnitchList keeps media rows, request rows and
   Tautulli-derived watch facts (history outlives library deletion). Deleted-
@@ -235,4 +235,4 @@ Non-goals (explicitly deferred to a future spec, per owner):
 - Local playtest first, owner-approved rhythm: commit per workstream, single
   version bump when the owner calls the milestone (this spec is a v0.18.0
   candidate; the registry refactor is contained, not a separate release).
-- House deploy only at the owner's release call, as with v0.17.x.
+- Deploy to the running instance only at the release call, as with v0.17.x.

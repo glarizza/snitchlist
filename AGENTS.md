@@ -90,6 +90,19 @@ ai-specs/              the intent record (see §2)
 5. If the change alters intent (behavior, privacy, security, naming),
    add or update an `ai-specs/YYYYMMDD-*.md` describing the *why*.
 
+### Branches, PRs, and the playtest rhythm
+
+- Work in branches and open a PR for review. No direct commits to main.
+- Before pushing a branch to its PR, playtest locally: build, run, exercise
+  the feature. Local playtest is the acceptance gate — visual and feel
+  changes especially, since tests cannot see them.
+- Push to the PR once local playtest has borne out the change. CI (required
+  `test` check on main) then guards the merge.
+- Repo content never describes deployment topology: which machine or
+  instance runs what is an implementation detail of the operator. Refer to
+  deployments neutrally ("a deployment", "an instance", "the running
+  instance") or not at all, in docs, copy, and comments alike.
+
 ### Voice: commits, PRs, and player-facing copy
 
 - Write commits and PRs in the present imperative, like an engineer working
