@@ -1,11 +1,13 @@
 package web
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/glarizza/snitchlist/internal/privacy"
 )
@@ -40,11 +42,21 @@ func (a *App) loadFlags(sess Session) (userFlags, error) {
 }
 
 // isAdmin reports whether the session user may perform admin actions:
-// Seerr admin bit, game-level admin flag (D20), or listed in
-// ADMIN_SEERR_IDS.
+// declared by Plex identity (username list or id list, spec 20261214 WS1),
+// or by the DB flags (game admin promoted in UI; Seerr admin bit while
+// Seerr is configured).
 func (a *App) isAdmin(sess Session) bool {
-	for _, id := range a.AdminSeerrIDs {
-		if id == sess.UserID {
+	var plexName string
+	var plexID sql.NullInt64
+	_ = a.DB.QueryRow(`SELECT COALESCE(plex_username, ''), plex_id
+		FROM users WHERE id = ?`, sess.UserID).Scan(&plexName, &plexID)
+	for _, name := range a.AdminPlexUsernames {
+		if strings.EqualFold(name, plexName) {
+			return true
+		}
+	}
+	for _, id := range a.AdminPlexIDs {
+		if plexID.Valid && plexID.Int64 == id {
 			return true
 		}
 	}

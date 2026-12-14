@@ -51,8 +51,12 @@ type App struct {
 	// RunSync triggers an immediate Seerr sync (admin "sync now"); nil
 	// disables the button's action.
 	RunSync func()
-	// Admin policy (design doc §11).
-	AdminSeerrIDs   []int
+	// Admin policy (design doc §11; Plex-anchored per spec 20261214 WS1).
+	AdminPlexUsernames []string
+	AdminPlexIDs       []int64
+	// SeerrConfigured is false on single-source (Tautulli-only) installs:
+	// login then anchors identities locally, gated by admin approval.
+	SeerrConfigured bool
 	OptedOutCanPlay bool
 	// RequireApproval parks newly-synced users until an admin approves
 	// them (D20, default off).
@@ -263,16 +267,34 @@ func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if userID == 0 {
-		// Rejected login (D20 gate 1): no session, audited, logged — with
-		// the source address so unknown-account probes are traceable.
-		a.securityEvent(r, "login_rejected", "plex account not in seerr users")
-		if a.Privacy != nil {
-			_ = a.Privacy.AuditEvent(r.Context(), 0, "login_rejected",
-				strconv.FormatInt(plexUser.ID, 10),
-				fmt.Sprintf("unknown plex account ip=%s ua=%s",
-					clientIP(r, a.TrustProxyHeaders), truncate(r.UserAgent(), 80)))
+		if a.SeerrConfigured {
+			// Rejected login (D20 gate 1): no session, audited, logged —
+			// with the source address so unknown-account probes are traceable.
+			a.securityEvent(r, "login_rejected", "plex account not in seerr users")
+			if a.Privacy != nil {
+				_ = a.Privacy.AuditEvent(r.Context(), 0, "login_rejected",
+					strconv.FormatInt(plexUser.ID, 10),
+					fmt.Sprintf("unknown plex account ip=%s ua=%s",
+						clientIP(r, a.TrustProxyHeaders), truncate(r.UserAgent(), 80)))
+			}
+			a.render(w, r, "rejected.html", nil)
+			return
 		}
-		a.render(w, r, "rejected.html", nil)
+		// Single-source install (no Seerr roster to vet housemates): the
+		// Plex login anchors the identity locally, parked until an admin
+		// approves it in the UI.
+		userID, err = a.createUserFromPlex(r.Context(), plexUser)
+		if err != nil {
+			a.Log.Error("create plex user", "error", err)
+			http.Error(w, "could not complete login", http.StatusInternalServerError)
+			return
+		}
+		a.securityEvent(r, "login_parked", "new account on single-source install")
+		if a.Privacy != nil {
+			_ = a.Privacy.AuditEvent(r.Context(), userID, "login_pending",
+				strconv.Itoa(userID), "new plex account")
+		}
+		a.render(w, r, "pending.html", map[string]any{"Name": plexUser.Username})
 		return
 	}
 	if a.RequireApproval {
@@ -340,6 +362,28 @@ func (a *App) pinCookie(pinID int64) *http.Cookie {
 		Secure:   strings.HasPrefix(a.AppURL, "https://"),
 		MaxAge:   int((6 * pinTimeout).Seconds()),
 	}
+}
+
+// createUserFromPlex inserts a local user row for a Plex identity sync has
+// never seen (single-source installs). access_approved starts at 0: with no
+// Seerr roster, an admin approves in the UI. synced_at is set to login time;
+// if Seerr is configured later, sync matches this row by plex_id and
+// self-heals it.
+func (a *App) createUserFromPlex(ctx context.Context, u plexauth.User) (int, error) {
+	res, err := a.DB.ExecContext(ctx, `
+		INSERT INTO users (plex_id, plex_username, display_name, access_approved,
+			deleted, synced_at)
+		VALUES (?, ?, ?, 0, 0, ?)`,
+		u.ID, u.Username, u.Username,
+		time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return int(id), nil
 }
 
 // roundUser maps a Plex ID to an active Seerr user ID; 0 means no match.

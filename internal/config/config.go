@@ -21,8 +21,11 @@ type Config struct {
 	DataStartDate   time.Time // zero means "all history" (D18)
 	HasStartDate    bool
 	LogLevel        string
-	AdminSeerrIDs   []int
-	OptedOutCanPlay bool
+	// Admin declaration is Plex-anchored (spec 20261214 WS1): usernames are
+	// matched case-insensitively; ids are the exact fallback.
+	AdminPlexUsernames []string
+	AdminPlexIDs       []int64
+	OptedOutCanPlay    bool
 	// RequireApproval parks newly-synced users until an admin approves
 	// them (D20, default off).
 	RequireApproval bool
@@ -97,18 +100,25 @@ func load(getenv func(string) string) (Config, error) {
 		c.LogLevel = "info"
 	}
 
-	if v := strings.TrimSpace(getenv("ADMIN_SEERR_IDS")); v != "" {
+	if v := strings.TrimSpace(getenv("ADMIN_PLEX_USERNAMES")); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				c.AdminPlexUsernames = append(c.AdminPlexUsernames, part)
+			}
+		}
+	}
+	if v := strings.TrimSpace(getenv("ADMIN_PLEX_IDS")); v != "" {
 		for _, part := range strings.Split(v, ",") {
 			part = strings.TrimSpace(part)
 			if part == "" {
 				continue
 			}
-			n, err := strconv.Atoi(part)
+			n, err := strconv.ParseInt(part, 10, 64)
 			if err != nil {
-				errs = append(errs, fmt.Sprintf("ADMIN_SEERR_IDS contains non-integer %q", part))
+				errs = append(errs, fmt.Sprintf("ADMIN_PLEX_IDS contains non-integer %q", part))
 				continue
 			}
-			c.AdminSeerrIDs = append(c.AdminSeerrIDs, n)
+			c.AdminPlexIDs = append(c.AdminPlexIDs, n)
 		}
 	}
 

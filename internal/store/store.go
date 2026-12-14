@@ -75,6 +75,17 @@ func migrate(db *sql.DB) error {
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
+		// Migrations that rebuild a referenced table must follow SQLite's
+		// documented 12-step procedure, which needs foreign_keys OFF outside
+		// the transaction (the pragma is a no-op inside one). Such migrations
+		// begin with an "-- fk:off" marker line; we toggle the pragma around
+		// their transaction and verify integrity afterwards.
+		fkOff := strings.HasPrefix(strings.TrimSpace(string(body)), "-- fk:off")
+		if fkOff {
+			if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+				return fmt.Errorf("disable foreign keys for %s: %w", name, err)
+			}
+		}
 		tx, err := db.Begin()
 		if err != nil {
 			return err
@@ -90,6 +101,19 @@ func migrate(db *sql.DB) error {
 		}
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit migration %s: %w", name, err)
+		}
+		if fkOff {
+			if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+				return fmt.Errorf("re-enable foreign keys for %s: %w", name, err)
+			}
+			var violations int
+			if err := db.QueryRow(
+				`SELECT COUNT(*) FROM pragma_foreign_key_check()`).Scan(&violations); err != nil {
+				return fmt.Errorf("integrity check after %s: %w", name, err)
+			}
+			if violations > 0 {
+				return fmt.Errorf("migration %s left %d foreign key violations", name, violations)
+			}
 		}
 	}
 	return nil

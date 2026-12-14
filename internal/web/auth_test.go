@@ -131,6 +131,7 @@ func TestCallbackUnknownPlexUserRejected(t *testing.T) {
 		user: plexauth.User{ID: 31337, Username: "stranger"},
 	}
 	app, _ := newTestApp(t, plex)
+	app.SeerrConfigured = true // Seerr roster present: unknown accounts rejected
 	req := withPinCookie(httptest.NewRequest(http.MethodGet, "/auth/callback?pin=9", nil), app, 9)
 	w := httptest.NewRecorder()
 	app.Routes().ServeHTTP(w, req)
@@ -235,6 +236,7 @@ func TestRejectedLoginCreatesNoSessionAndIsAudited(t *testing.T) {
 	}
 	app, _ := newTestApp(t, plex)
 	app.Privacy = &privacy.Service{DB: app.DB}
+	app.SeerrConfigured = true // Seerr roster present: unknown accounts rejected
 	req := withPinCookie(httptest.NewRequest(http.MethodGet, "/auth/callback?pin=9", nil), app, 9)
 	w := httptest.NewRecorder()
 	app.Routes().ServeHTTP(w, req)
@@ -331,8 +333,12 @@ func TestGameAdminDelegation(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.Privacy = &privacy.Service{DB: db}
-	// Make the actor an admin via the env list, then promote user 3.
-	app.AdminSeerrIDs = []int{1}
+	// Make the actor an admin via the Plex username env list (case-
+	// insensitive), then promote user 3.
+	if _, err := db.Exec(`UPDATE users SET plex_username = 'robin' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	app.AdminPlexUsernames = []string{"ROBIN"}
 	adminToken := newSession(t, app, 1)
 	rec := do(app, http.MethodPost, "/admin", adminToken, url.Values{
 		"action": {"promote_admin"}, "user_id": {"3"},
@@ -531,6 +537,7 @@ func TestLoginRejectedCarriesIPInLogAndAudit(t *testing.T) {
 		user: plexauth.User{ID: 31337, Username: "stranger"},
 	}, &buf)
 	app.Privacy = &privacy.Service{DB: db}
+	app.SeerrConfigured = true // Seerr roster present: unknown accounts rejected
 	req := withPinCookie(httptest.NewRequest(http.MethodGet, "/auth/callback?pin=9", nil), app, 9)
 	req.RemoteAddr = "203.0.113.66:5555"
 	req.Header.Set("User-Agent", "probe/1.0")
@@ -591,4 +598,35 @@ func TestRateLimitLogsSecurityEvent(t *testing.T) {
 	if line["ip"] != "203.0.113.88" {
 		t.Errorf("event ip = %v", line["ip"])
 	}
+}
+
+func TestSingleSourceLoginParksNewAccount(t *testing.T) {
+	var buf bytes.Buffer
+	app, db := newLogApp(t, &stubPlex{
+		token: "tok", pinStatus: plexauth.PinAuthorized,
+		user: plexauth.User{ID: 4242, Username: "newface"},
+	}, &buf) // SeerrConfigured stays false: single-source install
+	app.Privacy = &privacy.Service{DB: db}
+	w := httptest.NewRecorder()
+	app.Routes().ServeHTTP(w, withPinCookie(
+		httptest.NewRequest(http.MethodGet, "/auth/callback?pin=9", nil), app, 9))
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d", w.Code)
+	}
+	var id, approved int
+	if err := db.QueryRow(
+		`SELECT id, access_approved FROM users WHERE plex_id = 4242`).Scan(&id, &approved); err != nil {
+		t.Fatalf("user not created: %v", err)
+	}
+	if approved != 0 {
+		t.Error("new single-source account not parked for approval")
+	}
+	var sessions int
+	if err := db.QueryRow(`SELECT count(*) FROM sessions`).Scan(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 0 {
+		t.Error("session created before approval")
+	}
+	securityEventLine(t, &buf, "login_parked")
 }

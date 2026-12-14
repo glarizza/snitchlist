@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -161,49 +162,77 @@ func (s *Syncer) fetchAllRequests(ctx context.Context) ([]seerr.Request, error) 
 	return out, nil
 }
 
-// applyUsers upserts users (resetting deleted) and marks everyone else deleted.
-// Returns the set of known user IDs.
-func (s *Syncer) applyUsers(ctx context.Context, tx *sql.Tx, users []seerr.User, now time.Time) (map[int]bool, error) {
+// applyUsers upserts users by Plex identity (plex_id, falling back to
+// seerr_id for rows synced before plex ids existed), resets deleted, and
+// marks Seerr-managed users nobody saw this pass as deleted. Returns the
+// Seerr-id -> local-id map requests need to translate requested_by.
+// access_approved and display_name_override are NEVER overwritten here
+// (D19/D20).
+func (s *Syncer) applyUsers(ctx context.Context, tx *sql.Tx, users []seerr.User, now time.Time) (map[int]int, error) {
 	ts := now.Format(time.RFC3339Nano)
-	known := make(map[int]bool, len(users))
+	localByID := make(map[int]int, len(users))
 	for _, u := range users {
-		known[u.ID] = true
 		admin := 0
 		if u.IsAdmin() {
 			admin = 1
 		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO users (id, plex_id, display_name, avatar_url, email, is_admin, request_count, deleted, access_approved, synced_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
-			ON CONFLICT(id) DO UPDATE SET
-				plex_id = excluded.plex_id,
-				display_name = excluded.display_name,
-				avatar_url = excluded.avatar_url,
-				email = excluded.email,
-				is_admin = excluded.is_admin,
-				request_count = excluded.request_count,
-				deleted = 0,
-				-- access_approved and display_name_override are NEVER
-				-- overwritten by sync (D19/D20).
-				synced_at = excluded.synced_at`,
-			u.ID, u.PlexID, u.DisplayName, nullIfEmpty(u.Avatar), nullIfEmpty(u.Email),
-			admin, u.RequestCount, ts)
-		if err != nil {
-			return nil, fmt.Errorf("upsert user %d: %w", u.ID, err)
+		var localID sql.NullInt64
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM users WHERE plex_id = ? OR seerr_id = ?`, u.PlexID, u.ID).
+			Scan(&localID)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `
+				UPDATE users SET
+					display_name = ?,
+					avatar_url = ?,
+					email = ?,
+					is_admin = ?,
+					request_count = ?,
+					deleted = 0,
+					synced_at = ?,
+					plex_username = COALESCE(NULLIF(?, ''), plex_username),
+					seerr_id = COALESCE(seerr_id, ?),
+					plex_id = COALESCE(plex_id, ?)
+				WHERE id = ?`,
+				u.DisplayName, nullIfEmpty(u.Avatar), nullIfEmpty(u.Email),
+				admin, u.RequestCount, ts, u.PlexUsername, u.ID, u.PlexID,
+				localID.Int64)
+			if err != nil {
+				return nil, fmt.Errorf("update user %d: %w", u.ID, err)
+			}
+			localByID[u.ID] = int(localID.Int64)
+			continue
 		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("lookup user %d: %w", u.ID, err)
+		}
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO users (plex_id, plex_username, seerr_id, display_name,
+				avatar_url, email, is_admin, request_count, deleted, access_approved, synced_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)`,
+			u.PlexID, u.PlexUsername, u.ID, u.DisplayName,
+			nullIfEmpty(u.Avatar), nullIfEmpty(u.Email), admin, u.RequestCount, ts)
+		if err != nil {
+			return nil, fmt.Errorf("insert user %d: %w", u.ID, err)
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return nil, fmt.Errorf("last insert id user %d: %w", u.ID, err)
+		}
+		localByID[u.ID] = int(id)
 	}
 	// Users not seen in this pass are marked deleted (design doc §7.4).
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE users SET deleted = 1 WHERE deleted = 0 AND synced_at <> ?`, ts); err != nil {
 		return nil, fmt.Errorf("mark missing users deleted: %w", err)
 	}
-	return known, nil
+	return localByID, nil
 }
 
 // applyRequests upserts media and requests, honoring the DATA_START_DATE
 // cutoff, and marks requests not seen in this pass as deleted.
 func (s *Syncer) applyRequests(ctx context.Context, tx *sql.Tx, requests []seerr.Request,
-	knownUsers map[int]bool, now time.Time) (nReq, nMedia int, err error) {
+	localByID map[int]int, now time.Time) (nReq, nMedia int, err error) {
 
 	ts := now.Format(time.RFC3339Nano)
 	skippedCutoff, skippedUnknown := 0, 0
@@ -213,7 +242,8 @@ func (s *Syncer) applyRequests(ctx context.Context, tx *sql.Tx, requests []seerr
 			skippedCutoff++
 			continue
 		}
-		if !knownUsers[r.RequestedBy.ID] {
+		localID, ok := localByID[r.RequestedBy.ID]
+		if !ok {
 			s.logger().Warn("request references unknown user; skipping",
 				"request", r.ID, "user", r.RequestedBy.ID)
 			skippedUnknown++
@@ -245,7 +275,7 @@ func (s *Syncer) applyRequests(ctx context.Context, tx *sql.Tx, requests []seerr
 				created_at = excluded.created_at,
 				deleted = 0,
 				synced_at = excluded.synced_at`,
-			r.ID, mediaID, r.RequestedBy.ID, r.Status, is4k,
+			r.ID, mediaID, localID, r.Status, is4k,
 			created.Format(time.RFC3339), ts)
 		if err != nil {
 			return nReq, nMedia, fmt.Errorf("upsert request %d: %w", r.ID, err)

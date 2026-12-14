@@ -116,7 +116,9 @@ func run() error {
 		RoundQuestions: cfg.RoundQuestions}
 	app.Seerr = client
 	app.Privacy = &privacy.Service{DB: db}
-	app.AdminSeerrIDs = cfg.AdminSeerrIDs
+	app.AdminPlexUsernames = cfg.AdminPlexUsernames
+	app.AdminPlexIDs = cfg.AdminPlexIDs
+	app.SeerrConfigured = cfg.SeerrURL != ""
 	app.OptedOutCanPlay = cfg.OptedOutCanPlay
 	app.RequireApproval = cfg.RequireApproval
 	app.TrustProxyHeaders = cfg.TrustProxyHeaders

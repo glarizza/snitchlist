@@ -96,18 +96,27 @@ There are three ways a user becomes an admin:
 
 1. **Seerr admin bit** — sync marks `is_admin` for every Seerr user who has
    the administrator permission, on every sync.
-2. **`ADMIN_SEERR_IDS` env** — comma-separated Seerr user ids treated as
-   admin regardless of the Seerr bit. This is the bootstrap hatch: a fresh
+2. **Plex identity env** — `ADMIN_PLEX_USERNAMES` (comma-separated Plex
+   usernames, matched case-insensitively) or `ADMIN_PLEX_IDS` (exact Plex
+   user ids, the stable fallback). This is the bootstrap hatch: a fresh
    install has no game admin yet and (often) no Seerr admin bit either,
-   so nobody can promote anybody until one of these ids exists. Set it in
+   so nobody can promote anybody until one of these exists. Set it in
    `.env` before the first boot (or add it and restart), then — if you
    prefer — remove it again once a game admin has been promoted in the UI.
+   (Identity is Plex-anchored because login runs through Plex: it is the
+   one identity guaranteed present on every install, with or without
+   Seerr.)
 3. **Game admin flag** — an existing admin promotes someone from the admin
    screen (D20 delegation); that survives syncs and needs no env.
 
 Without any of the three on a fresh database there is no admin at all, and
 the admin screen stays closed to everyone — by design, but annoying enough
 that the env hatch is the documented first-boot path.
+
+On single-source installs (Tautulli only, no Seerr configured) there is no
+Seerr roster to vet housemates, so an unknown Plex login is parked for
+approval rather than rejected: an admin approves the new account from the
+admin screen and the game opens to it.
 
 ## Releases
 

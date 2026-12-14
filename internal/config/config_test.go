@@ -63,7 +63,8 @@ func TestLoadValid(t *testing.T) {
 	env := fullEnv()
 	env["DATA_START_DATE"] = "2026-01-01"
 	env["SYNC_INTERVAL"] = "5m"
-	env["ADMIN_SEERR_IDS"] = "1, 3"
+	env["ADMIN_PLEX_USERNAMES"] = "Robin, Sam"
+	env["ADMIN_PLEX_IDS"] = "1, 3"
 	c, err := load(getenvFrom(env))
 	if err != nil {
 		t.Fatal(err)
@@ -75,8 +76,11 @@ func TestLoadValid(t *testing.T) {
 	if c.SyncInterval != 5*time.Minute {
 		t.Errorf("SyncInterval = %v", c.SyncInterval)
 	}
-	if len(c.AdminSeerrIDs) != 2 || c.AdminSeerrIDs[0] != 1 || c.AdminSeerrIDs[1] != 3 {
-		t.Errorf("AdminSeerrIDs = %v", c.AdminSeerrIDs)
+	if len(c.AdminPlexUsernames) != 2 || c.AdminPlexUsernames[0] != "Robin" || c.AdminPlexUsernames[1] != "Sam" {
+		t.Errorf("AdminPlexUsernames = %v", c.AdminPlexUsernames)
+	}
+	if len(c.AdminPlexIDs) != 2 || c.AdminPlexIDs[0] != 1 || c.AdminPlexIDs[1] != 3 {
+		t.Errorf("AdminPlexIDs = %v", c.AdminPlexIDs)
 	}
 }
 
@@ -84,7 +88,7 @@ func TestLoadInvalid(t *testing.T) {
 	cases := map[string][2]string{
 		"SYNC_INTERVAL":      {"notaduration", "SYNC_INTERVAL"},
 		"DATA_START_DATE":    {"yesterday", "DATA_START_DATE"},
-		"ADMIN_SEERR_IDS":    {"1,abc", "ADMIN_SEERR_IDS"},
+		"ADMIN_PLEX_IDS":      {"1,abc", "ADMIN_PLEX_IDS"},
 		"OPTED_OUT_CAN_PLAY": {"maybe", "OPTED_OUT_CAN_PLAY"},
 		"MIN_DECOYS":         {"-1", "MIN_DECOYS"},
 	}

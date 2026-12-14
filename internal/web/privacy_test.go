@@ -207,8 +207,11 @@ func TestAdminGate(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Errorf("admin as player = %d, want 403", w.Code)
 	}
-	// Grant admin via ADMIN_SEERR_IDS.
-	app.AdminSeerrIDs = []int{playerID}
+	// Grant admin via the Plex username env list.
+	if _, err := db.Exec(`UPDATE users SET plex_username = 'robin' WHERE id = ?`, playerID); err != nil {
+		t.Fatal(err)
+	}
+	app.AdminPlexUsernames = []string{"ROBIN"}
 	w = do(app, http.MethodGet, "/admin", token, nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Audit log") {
 		t.Errorf("admin page = %d", w.Code)
