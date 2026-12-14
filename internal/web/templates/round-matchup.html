@@ -1,0 +1,37 @@
+<div id="game" class="card">
+  <style>
+    /* Head-to-head: two title cards face off, left vs right (owner: the
+       horizontal shape is the point — it reads as a matchup at a glance).
+       Stacks on narrow screens so phones keep readable posters. */
+    .matchup { display: flex; gap: 0.8rem; margin-top: 0.8rem; align-items: stretch; }
+    .matchup-card { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column;
+                    background: #191919; border: 1px solid #333; border-radius: 12px;
+                    padding: 0.6rem; }
+    .matchup-card .guess { background: none; border: none; color: inherit;
+                           cursor: pointer; padding: 0; text-align: center; }
+    .matchup-card .guess img.poster { width: 100%; border-radius: 8px; display: block; }
+    .matchup-card .no-poster { width: 100%; aspect-ratio: 2/3; border-radius: 8px;
+                               background: #232326; display: flex; align-items: center;
+                               justify-content: center; font-size: 2rem; }
+    .matchup-card .mtitle { font-weight: 700; margin-top: 0.5rem; font-size: 0.95rem; }
+    .matchup-card .about-btn { margin-top: 0.5rem; align-self: center; }
+    @media (max-width: 560px) { .matchup { flex-direction: column; } }
+  </style>
+  <p style="color:#7ee787;font-weight:700;font-size:1.05rem;margin:0.6rem 0;">⚔️ {{.Prompt}}</p>
+  <div id="options" class="options matchup">
+    {{range .Options}}
+      <div class="matchup-card">
+        <button class="guess" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"
+                hx-vals='{"guess_id": {{.ID}}}'>
+          {{if .PosterPath}}<img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
+          {{else}}<div class="no-poster">🎬</div>{{end}}
+          <div class="mtitle">{{.DisplayName}}{{if .Year}} ({{.Year}}){{end}}</div>
+        </button>
+        <button class="hint about-btn" hx-post="/round/{{$.RoundID}}/about" hx-target="#about"
+                hx-swap="innerHTML" hx-vals='{"media_id": {{.ID}}}'>ℹ️ What is this?</button>
+      </div>
+    {{end}}
+  </div>
+  <div id="about"></div>
+  {{template "hint-buttons" .}}
+</div>

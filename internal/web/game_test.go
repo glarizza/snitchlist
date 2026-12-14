@@ -958,3 +958,74 @@ func TestHintFlowWhoDidntWatch(t *testing.T) {
 		t.Errorf("re-render lost the 50/50 reduction (%d options):\n%s", n, body)
 	}
 }
+
+// Playtest 2026-12-14: head-to-head renders as a horizontal matchup — two
+// poster cards face off, each with its own "What is this?" about button.
+func TestMatchupViewSideBySide(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	for _, u := range []int{5, 6} {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, ?, '2026-12-11T00:00:00Z')`, u, "User"+strconv.Itoa(u)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// two titles one count apart (fairness window), posters for the art
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, poster_path, meta_synced_at)
+		VALUES (10, 901, 'movie', 'Left Title', 2021, '/left.jpg', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, poster_path, meta_synced_at)
+		VALUES (11, 902, 'movie', 'Right Title', 2021, '/right.jpg', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []struct {
+		media int
+		users []int
+	}{{10, []int{1, 2, 3, 4}}, {11, []int{1, 2, 3, 4, 5}}} {
+		for _, u := range m.users {
+			if _, err := db.Exec(`INSERT INTO user_watched
+				(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+				VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+				u, m.media); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	forceMainType(t, db, playerID, "head_to_head")
+	w := do(app, http.MethodPost, "/round", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("deal = %d", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `class="options matchup"`) {
+		t.Errorf("no horizontal matchup layout:\n%s", body)
+	}
+	if !strings.Contains(body, "image.tmdb.org/t/p/w500/left.jpg") ||
+		!strings.Contains(body, "image.tmdb.org/t/p/w500/right.jpg") {
+		t.Errorf("matchup cards missing artwork:\n%s", body)
+	}
+	if !strings.Contains(body, `"media_id": 10`) || !strings.Contains(body, `"media_id": 11`) {
+		t.Errorf("per-card about buttons missing:\n%s", body)
+	}
+	roundID, _, optionIDs, _ := currentRound(t, db, playerID)
+	// per-card about resolves the named title, not the (absent) main media
+	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/about", token,
+		url.Values{"media_id": {strconv.Itoa(optionIDs[1])}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("about = %d", w.Code)
+	}
+	other := optionIDs[0]
+	if !strings.Contains(w.Body.String(), "Left Title") && !strings.Contains(w.Body.String(), "Right Title") {
+		t.Errorf("about fragment missing title:\n%s", w.Body.String())
+	}
+	_ = other
+	// the guess spends the fact: reveal prints both counts
+	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token,
+		url.Values{"guess_id": {strconv.Itoa(optionIDs[0])}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("guess = %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "vs.") {
+		t.Errorf("matchup reveal missing counts:\n%s", w.Body.String())
+	}
+}

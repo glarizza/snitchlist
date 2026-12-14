@@ -83,8 +83,12 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 	// 20261214-count-and-head-to-head, C7); who_didnt_watch and the
 	// one-shot matchup simply have no valid hint.
 	view.ShowFingerprint = !fp && game.FingerprintHintOK(q.Type)
-	if view.Kind == "titles" {
+	switch view.Kind {
+	case "titles":
 		a.renderFragment(w, "round-titles.html", view)
+		return
+	case "matchup":
+		a.renderFragment(w, "round-matchup.html", view)
 		return
 	}
 	a.renderFragment(w, "round-players.html", view)
@@ -146,7 +150,7 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 	case game.QWhoRequested:
 		v.Kind, v.Prompt = "players", "Who requested this?"
 	case game.QHeadToHead:
-		v.Kind = "titles" // two media cards; the template needs no new shape
+		v.Kind = "matchup" // side-by-side poster cards (round-matchup.html)
 		// Direction is derived at render time from the counts: if the
 		// correct option is the higher one, the question asked "more".
 		v.Prompt = "Which did MORE people watch?"
@@ -469,12 +473,28 @@ func (a *App) handleAbout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
 		return
 	}
-	var mediaID int
+	var qMedia sql.NullInt64
 	err = a.DB.QueryRowContext(r.Context(),
-		`SELECT media_id FROM questions WHERE id = ? AND player_id = ?`, roundID, sess.UserID).Scan(&mediaID)
+		`SELECT media_id FROM questions WHERE id = ? AND player_id = ?`, roundID, sess.UserID).Scan(&qMedia)
 	if err != nil {
 		http.Error(w, "round not found", http.StatusNotFound)
 		return
+	}
+	mediaID := int(qMedia.Int64)
+	// Matchup questions carry no single media_id: each card's about button
+	// names the title it was asked about. The override must be one of the
+	// question's own options — no arbitrary lookups through this endpoint.
+	if override, oerr := strconv.Atoi(r.FormValue("media_id")); oerr == nil && override != 0 && mediaID == 0 {
+		var optsJSON string
+		_ = a.DB.QueryRowContext(r.Context(),
+			`SELECT options FROM questions WHERE id = ?`, roundID).Scan(&optsJSON)
+		var ids []int
+		_ = json.Unmarshal([]byte(optsJSON), &ids)
+		for _, id := range ids {
+			if id == override {
+				mediaID = override
+			}
+		}
 	}
 	var (
 		title     string

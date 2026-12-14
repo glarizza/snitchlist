@@ -1,4 +1,5 @@
 {{define "about-body"}}
+  <p class="about-title"><strong>{{.Title}}</strong>{{if .Year}} ({{.Year}}){{end}}</p>
   {{if .Overview}}
     <p>{{.Overview}}</p>
   {{else}}
