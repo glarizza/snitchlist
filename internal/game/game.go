@@ -1387,12 +1387,14 @@ func (g *Game) buildBonusOtherRequestedFor(ctx context.Context, mainRoundID, pla
 	if len(candidates) == 0 {
 		return nil
 	}
-	decoys, err := g.unrequestedTitlesBy(ctx, anchorUser, g.optionCount()-1, presented)
+	// Bonuses carry the reduced fixed option set (bonusOptions), not the
+	// main-question count — playtest: six buttons on a bonus.
+	decoys, err := g.unrequestedTitlesBy(ctx, anchorUser, bonusOptions-1, presented)
 	if err != nil {
 		return nil
 	}
 	ids := append([]int{candidates[0]},
-		g.pickFrom(ctx, decoys, g.optionCount()-1, map[int]bool{candidates[0]: true})...)
+		g.pickFrom(ctx, decoys, bonusOptions-1, map[int]bool{candidates[0]: true})...)
 	if len(ids) < 2 {
 		return nil
 	}

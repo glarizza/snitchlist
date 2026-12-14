@@ -1635,6 +1635,9 @@ func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
 			t.Errorf("bonus option kind = %q, want %q", o.Kind, KindMedia)
 		}
 	}
+	if len(b.Options) != bonusOptions {
+		t.Errorf("bonus options = %d, want the reduced set %d", len(b.Options), bonusOptions)
+	}
 }
 
 // TestWhoRequestedMainBonusNilWithoutOtherRequests: nothing honest left
