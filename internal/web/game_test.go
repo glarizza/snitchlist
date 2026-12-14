@@ -537,9 +537,8 @@ func TestWrongGuessDoesNotAutoExpandAbout(t *testing.T) {
 func TestWatchedCountPluralizes(t *testing.T) {
 	app, _, _, _ := gameWorld(t)
 	for _, c := range []struct {
-		n    int
-		want string
-	}{{1, "1 person."}, {4, "4 people."}} {
+		n int
+	}{{1}, {4}} {
 		w := httptest.NewRecorder()
 		err := app.Tmpl.ExecuteTemplate(w, "reveal.html", revealView{
 			Reveal: game.Reveal{HasMedia: true, Title: "X", WatchedBy: c.n}, RoundID: 1,
@@ -547,9 +546,23 @@ func TestWatchedCountPluralizes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(w.Body.String(), c.want) {
-			t.Errorf("WatchedBy=%d: want %q in %s", c.n, c.want, w.Body.String())
+		// C3 (spec 20261214-count-and-head-to-head): the main reveal no
+		// longer states the watcher count — that fact belongs to the count
+		// bonus.
+		if strings.Contains(w.Body.String(), "Watched by") {
+			t.Errorf("WatchedBy=%d: reveal still states the count: %s", c.n, w.Body.String())
 		}
+	}
+	// The matchup reveal spends the fact: both counts, after the guess.
+	w := httptest.NewRecorder()
+	err := app.Tmpl.ExecuteTemplate(w, "reveal.html", revealView{
+		Reveal: game.Reveal{HasMedia: true, Title: "X", MatchupCounts: "7 vs. 5"}, RoundID: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(w.Body.String(), "7 vs. 5") {
+		t.Errorf("matchup counts missing: %s", w.Body.String())
 	}
 }
 

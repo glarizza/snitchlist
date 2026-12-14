@@ -17,10 +17,8 @@
     <h3 class="wrong">❌ Not quite.</h3>
   {{end}}
   <p>It was <strong>{{joinNames .AnswerNames}}</strong>.</p>
-  {{if gt .WatchedBy 0}}
-    <p class="meta">📺 Watched by {{.WatchedBy}} {{if eq .WatchedBy 1}}person{{else}}people{{end}}.</p>
-  {{else if .HasMedia}}
-    <p class="meta">📺 Never watched — a true hidden gem.</p>
+  {{if .MatchupCounts}}
+    <p class="meta">📺 Watch counts: {{.MatchupCounts}}</p>
   {{end}}
   <p class="meta">
     +{{.Points}} pts · streak {{.Streak}} · total {{.TotalPoints}}

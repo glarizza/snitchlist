@@ -78,9 +78,11 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 		"user", sess.UserID, "round", q.ID, "type", q.Type, "options", len(q.Options))
 	fifty, fp := a.hintState(r, q.ID, sess.UserID)
 	view := a.buildRoundView(r, q)
-	view.ShowFifty = !fifty && len(q.Options) > 2
-	// who_didnt_watch has no "this person" to anchor the fingerprint hint.
-	view.ShowFingerprint = !fp && q.Type != game.QWhoDidntWatch
+	view.ShowFifty = !fifty && len(q.Options) > 2 && game.FiftyHintOK(q.Type)
+	// hint availability is a registry property per type (spec
+	// 20261214-count-and-head-to-head, C7); who_didnt_watch and the
+	// one-shot matchup simply have no valid hint.
+	view.ShowFingerprint = !fp && game.FingerprintHintOK(q.Type)
 	if view.Kind == "titles" {
 		a.renderFragment(w, "round-titles.html", view)
 		return
@@ -143,6 +145,33 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 		v.Negative = true
 	case game.QWhoRequested:
 		v.Kind, v.Prompt = "players", "Who requested this?"
+	case game.QHeadToHead:
+		v.Kind = "titles" // two media cards; the template needs no new shape
+		// Direction is derived at render time from the counts: if the
+		// correct option is the higher one, the question asked "more".
+		v.Prompt = "Which did MORE people watch?"
+		counts := map[int]int{}
+		for _, o := range q.Options {
+			var n int
+			_ = a.DB.QueryRowContext(r.Context(), `
+				SELECT COUNT(DISTINCT uw.user_id) FROM user_watched uw
+				JOIN users u ON u.id = uw.user_id
+				WHERE uw.media_id = ? AND uw.watched = 1
+				  AND u.deleted = 0 AND u.opted_out = 0`, o.ID).Scan(&n)
+			counts[o.ID] = n
+		}
+		if len(q.AnswerIDs) > 0 {
+			correct := counts[q.AnswerIDs[0]]
+			other := -1
+			for _, o := range q.Options {
+				if o.ID != q.AnswerIDs[0] {
+					other = o.ID
+				}
+			}
+			if other != -1 && correct < counts[other] {
+				v.Prompt = "Which did FEWER people watch?"
+			}
+		}
 	case game.QWhichWatched:
 		v.Kind = "titles"
 		var name string
@@ -225,7 +254,7 @@ func (a *App) handleHint(w http.ResponseWriter, r *http.Request) {
 	a.renderFragment(w, "options.html", hintView{
 		RoundID: roundID, Options: options,
 		ShowFifty:       false,
-		ShowFingerprint: !fp && qt != game.QWhoDidntWatch,
+		ShowFingerprint: !fp && game.FingerprintHintOK(qt),
 	})
 }
 
@@ -334,8 +363,8 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		view := hintView{
 			RoundID: roundID, Options: reveal.Remaining,
 			AttemptsLeft:    reveal.AttemptsLeft,
-			ShowFifty:       !fifty && len(reveal.Remaining) > 2,
-			ShowFingerprint: !fp && qt != game.QWhoDidntWatch,
+			ShowFifty:       !fifty && len(reveal.Remaining) > 2 && game.FiftyHintOK(qt),
+			ShowFingerprint: !fp && game.FingerprintHintOK(qt),
 		}
 		a.fillHintMedia(r, roundID, &view)
 		a.renderFragment(w, "wrongguess.html", view)
