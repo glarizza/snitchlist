@@ -1763,3 +1763,49 @@ func TestDryTypeYieldsToFallback(t *testing.T) {
 		}
 	}
 }
+
+// TestRecapIncludesRequestedType: the recap's type rows must list the
+// request question once it has been played (playtest: recap lacked
+// Requested? while the game was asking it).
+func TestRecapIncludesRequestedType(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 3, 2) // no watch facts: Seerr-only
+	seedRequestPair(t, db, 1, 1, 2, 1)
+	seedRequestPair(t, db, 2, 2, 3, 2)
+	g := newGame(t, db)
+	ctx := context.Background()
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	sawRequested := false
+	for i := 0; i < 5; i++ { // finish the round; recap exists only finalized
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			break
+		}
+		if q.Type == QWhoRequested {
+			sawRequested = true
+		}
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !sawRequested {
+		t.Error("never dealt a requested question in a Seerr-only world")
+	}
+	r, err := g.RoundRecap(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range r.Types {
+		if row.Type == QWhoRequested {
+			// In this Seerr-only world the rotation deals it every draw;
+			// what matters is that the recap lists it with real counts.
+			if row.RoundTotal < 1 || row.RoundCorrect != row.RoundTotal {
+				t.Errorf("requested row = %+v, want real correct counts", row)
+			}
+			return
+		}
+	}
+	t.Error("recap type rows missing the requested question type")
+}
