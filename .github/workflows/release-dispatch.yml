@@ -27,6 +27,8 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Record who pressed the button
         run: |
@@ -124,3 +126,15 @@ jobs:
             echo ""
             echo "Guardrails all green. A real press would tag **v${{ steps.version.outputs.version }}** at \`$(git rev-parse --short HEAD)\`."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Chained directly rather than via the tag push: a GITHUB_TOKEN-pushed tag
+  # does not trigger other workflows, so the button calls the release itself.
+  release:
+    needs: gate
+    if: ${{ !inputs.dry_run }}
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: v${{ needs.gate.outputs.version }}
