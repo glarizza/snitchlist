@@ -1627,6 +1627,14 @@ func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
 	if bonusQT != QBonusOtherReq {
 		t.Fatalf("bonus type = %s, want %s", bonusQT, QBonusOtherReq)
 	}
+	// The bonus asks about TITLES: its options must live in the media id
+	// space, or the web layer renders media ids as housemate names
+	// (playtest: "it's showing USER names").
+	for _, o := range b.Options {
+		if o.Kind != KindMedia {
+			t.Errorf("bonus option kind = %q, want %q", o.Kind, KindMedia)
+		}
+	}
 }
 
 // TestWhoRequestedMainBonusNilWithoutOtherRequests: nothing honest left

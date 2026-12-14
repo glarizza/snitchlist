@@ -168,8 +168,8 @@ func (g *Game) now() time.Time {
 
 // optionKind is the id space a question type's options live in.
 func optionKind(qt string) string {
-	if qt == QWhichWatched || qt == QBonusOtherTitle {
-		return KindMedia
+	if qt == QWhichWatched || qt == QBonusOtherTitle || qt == QBonusOtherReq {
+		return KindMedia // "what else has X watched/requested?" asks about TITLES
 	}
 	return KindUser
 }
@@ -532,14 +532,23 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 		return Question{}, ErrNoRounds
 	}
 	// Mix weighting (owner policy 20261214): with watch material present,
-	// requested mains are rare spice, not a quarter of the rotation — a
-	// large penalty in the least-used count keeps them around 1-in-8 deals.
+	// requested mains are rare spice — roughly one deal in N, independent
+	// of historical counts. A count-based penalty loses to a veteran
+	// world's hundreds of answered watch rows (playtest: "I'm ONLY seeing
+	// Who requested this"), so the gate is a probability, not a count.
+	if g.structureAvailable(ctx, QWhoWatched) {
+		kept := available[:0]
+		for _, qt := range available {
+			if qt == QWhoRequested && g.rand().Intn(requestedMainEvery) != 0 {
+				continue // spice, not the meal
+			}
+			kept = append(kept, qt)
+		}
+		available = kept
+	}
 	weighted := make(map[string]int, len(available))
 	for _, qt := range available {
 		weighted[qt] = counts[qt]
-	}
-	if g.structureAvailable(ctx, QWhoWatched) && g.structureAvailable(ctx, QWhoRequested) {
-		weighted[QWhoRequested] += requestedMainPenalty
 	}
 	g.rand().Shuffle(len(available), func(i, j int) {
 		available[i], available[j] = available[j], available[i]
@@ -579,9 +588,9 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 	return Question{}, ErrNoRounds
 }
 
-// requestedMainPenalty keeps requested mains rare while watch material
-// exists (see mix weighting above). Tuning knob is this constant.
-const requestedMainPenalty = 8
+// requestedMainEvery gates requested mains to ~1 deal in N while watch
+// material exists (see mix weighting above). Tuning knob is this constant.
+const requestedMainEvery = 8
 
 // buildMain dispatches one main question type.
 func (g *Game) buildMain(ctx context.Context, qt string, playerID, roundID int) (Question, error) {
