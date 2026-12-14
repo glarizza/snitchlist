@@ -1,5 +1,7 @@
 # SnitchList
 
+[![ci](https://github.com/glarizza/snitchlist/actions/workflows/ci.yml/badge.svg)](https://github.com/glarizza/snitchlist/actions/workflows/ci.yml)
+
 A self-hosted party game that turns your media server watch and request history into quizzes:
 **Who watched what? And who requested it?**
 

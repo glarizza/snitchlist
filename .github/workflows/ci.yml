@@ -1,0 +1,32 @@
+name: ci
+
+# Runs on every pull request and on main after merge. The `test` job is the
+# required status check for main (branch protection): a failing suite blocks
+# the merge. Mirrors local `make test` + `make vuln` exactly — CI is not a
+# second opinion, it is the same commands.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: vet + race tests
+        run: make test
+      - name: vulnerability scan
+        run: make vuln
