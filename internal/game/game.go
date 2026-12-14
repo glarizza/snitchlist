@@ -1402,6 +1402,24 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 		}
 	}
 	if qt == QHeadToHead {
+		// Show the answer: the correct title's poster card, so the reveal
+		// is visual and not a black text block (playtest 2026-12-14).
+		correctID := guessedID
+		if !correct {
+			if len(answerIDs) > 0 {
+				correctID = answerIDs[0]
+			}
+		}
+		var title, poster, mediaType string
+		var year sql.NullInt64
+		if err := g.DB.QueryRowContext(ctx, `
+			SELECT COALESCE(title,''), COALESCE(poster_path,''), COALESCE(media_type,''), year
+			FROM media WHERE id = ?`, correctID).
+			Scan(&title, &poster, &mediaType, &year); err == nil {
+			r.HasMedia = true
+			r.Title, r.MediaType, r.PosterPath = title, mediaType, poster
+			r.Year = int(year.Int64)
+		}
 		// The fact the question was about, spent now that the guess is in:
 		// both counts, higher first.
 		var optsJSON string

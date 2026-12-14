@@ -1028,4 +1028,8 @@ func TestMatchupViewSideBySide(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "vs.") {
 		t.Errorf("matchup reveal missing counts:\n%s", w.Body.String())
 	}
+	// The answer is shown, not just told: the correct title's artwork.
+	if !strings.Contains(w.Body.String(), "image.tmdb.org/t/p/w500/") {
+		t.Errorf("matchup reveal missing artwork:\n%s", w.Body.String())
+	}
 }
