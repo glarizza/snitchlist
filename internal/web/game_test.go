@@ -1019,17 +1019,37 @@ func TestMatchupViewSideBySide(t *testing.T) {
 		t.Errorf("about fragment missing title:\n%s", w.Body.String())
 	}
 	_ = other
-	// the guess spends the fact: reveal prints both counts
+	// Guess WRONG on purpose: the reveal spends the fact (counts), shows
+	// the correct title's artwork, and names the pick so the miss has
+	// closure (playtest: players forgot what they chose).
+	_, _, _, answerIDs := currentRound(t, db, playerID)
+	wrongPick := optionIDs[0]
+	if answerIDs[0] == wrongPick {
+		wrongPick = optionIDs[1]
+	}
 	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token,
-		url.Values{"guess_id": {strconv.Itoa(optionIDs[0])}})
+		url.Values{"guess_id": {strconv.Itoa(wrongPick)}})
 	if w.Code != http.StatusOK {
 		t.Fatalf("guess = %d", w.Code)
 	}
 	if !strings.Contains(w.Body.String(), "vs.") {
 		t.Errorf("matchup reveal missing counts:\n%s", w.Body.String())
 	}
-	// The answer is shown, not just told: the correct title's artwork.
 	if !strings.Contains(w.Body.String(), "image.tmdb.org/t/p/w500/") {
 		t.Errorf("matchup reveal missing artwork:\n%s", w.Body.String())
+	}
+	var wrongName string
+	for _, id := range []int{optionIDs[0], optionIDs[1]} {
+		if id == wrongPick {
+			_ = db.QueryRow(`SELECT title FROM media WHERE id = ?`, id).Scan(&wrongName)
+		}
+	}
+	// The pick line names the wrong title (names carry media-icon prefixes,
+	// so match on the line plus the title substring rather than exact HTML).
+	if !strings.Contains(w.Body.String(), "You picked:") || !strings.Contains(w.Body.String(), wrongName) {
+		t.Errorf("reveal missing the pick (%q):\n%s", wrongName, w.Body.String())
+	}
+	if strings.Count(w.Body.String(), "You picked:") != 1 {
+		t.Errorf("pick line should appear exactly once:\n%s", w.Body.String())
 	}
 }

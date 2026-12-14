@@ -125,6 +125,10 @@ type Reveal struct {
 	// MatchupCounts (head_to_head only): "7 vs. 5" style, printed after the
 	// guess so the fact the question was about is learned, not stolen.
 	MatchupCounts string
+	// Picked (head_to_head, wrong guess only): the title the player chose.
+	// Playtest 2026-12-14: on a miss the pick vanished entirely and players
+	// could not remember what they chose; the reveal now names it.
+	Picked string
 	// Bonus (nil when none is supportable).
 	Bonus *BonusOffer
 }
@@ -1419,6 +1423,12 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 			r.HasMedia = true
 			r.Title, r.MediaType, r.PosterPath = title, mediaType, poster
 			r.Year = int(year.Int64)
+		}
+		if !correct {
+			// Name the pick so the miss has closure.
+			for _, o := range g.optionsByIDs(ctx, KindMedia, []int{guessedID}, 0) {
+				r.Picked = o.DisplayName
+			}
 		}
 		// The fact the question was about, spent now that the guess is in:
 		// both counts, higher first.

@@ -20,6 +20,9 @@
   {{if .MatchupCounts}}
     <p class="meta">📺 Watch counts: {{.MatchupCounts}}</p>
   {{end}}
+  {{if .Picked}}
+    <p class="meta">👉 You picked: <strong>{{.Picked}}</strong></p>
+  {{end}}
   <p class="meta">
     +{{.Points}} pts · streak {{.Streak}} · total {{.TotalPoints}}
   </p>
