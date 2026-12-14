@@ -1597,7 +1597,9 @@ func seedRequestPair(t *testing.T, db *sql.DB, id, media, requester int, day int
 // bonus; the honest rung is "what else has this person requested?".
 func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
 	db := testDB(t)
-	seedGameWorldUsersAndMovies(t, db, 3, 3) // no watch facts: Seerr-only world
+	// Six media items: two requested by user 2, four unrequested so the
+	// reduced bonus set can fill all bonusOptions buttons.
+	seedGameWorldUsersAndMovies(t, db, 3, 6) // no watch facts: Seerr-only world
 	seedRequestPair(t, db, 1, 1, 2, 1)       // user 2 requested media 1 first
 	seedRequestPair(t, db, 2, 2, 2, 2)       // ... and also media 2
 	g := newGame(t, db)
