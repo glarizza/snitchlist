@@ -134,11 +134,32 @@ admin screen and the game opens to it.
 
 ## Releases
 
-Tags matching `vX.Y.Z` run in GitHub Actions: [goreleaser](https://goreleaser.com/)
+Releases are pressed on demand, never pushed automatically: see
+[Cutting a release](#cutting-a-release) below. Tags matching `vX.Y.Z` run in
+GitHub Actions: [goreleaser](https://goreleaser.com/)
 publishes release binaries, and Docker build-push-action publishes the
 multi-architecture container to the GitHub Container Registry as
 `ghcr.io/glarizza/snitchlist:vX.Y.Z` (and `:latest`). `compose.release.yaml`
 runs exactly one of those tags.
+
+### Cutting a release
+
+Merging to `main` never releases anything. When the work is ready, press the
+button: **Actions → release dispatch → Run workflow**. Only collaborators with
+write access are offered the button, and the workflow re-checks its own
+guardrails before touching anything:
+
+- `VERSION` on `main` is bare semver (`x.y.z`) and ahead of the newest tag,
+  so a forgotten bump cannot ship a stale version
+- no tag already exists for that version — releases are immutable; bump
+  instead of re-cutting, and an existing tag is an error with instructions,
+  not a silent overwrite
+- the run records who pressed it in the run summary, and the annotated tag
+  message carries the same, so the release always names its presser
+
+A `dry_run` input exercises every guardrail without pushing a tag, which is
+how the button itself gets tested. Pressing for real tags `main` and hands off
+to the tag-triggered release above.
 
 ## License
 
