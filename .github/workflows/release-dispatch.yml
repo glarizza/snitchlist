@@ -82,7 +82,11 @@ jobs:
             exit 0
           fi
           older=$(printf '%s\n%s\n' "$v" "$latest" | sort -V | head -1)
-          if [ "$older" != "$v" ]; then
+          if [ "$v" = "$latest" ]; then
+            echo "::error::VERSION $v equals the latest tag v$latest; bump VERSION first (make version-minor|patch)."
+            exit 1
+          fi
+          if [ "$older" != "$latest" ]; then
             echo "::error::VERSION $v is not ahead of the latest tag v$latest; bump VERSION first (make version-minor|patch)."
             exit 1
           fi
