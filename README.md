@@ -1,11 +1,11 @@
 # SnitchList
 
-A self-hosted party game that turns your media server history into quizzes:
-**who requested it, who watched it.**
+A self-hosted party game that turns your media server watch and request history into quizzes:
+**Who watched what? And who requested it?**
 
 SnitchList syncs with your Plex stack — [Tautulli](https://tautulli.com) for
 watch history and [Seerr](https://docs.seerr.dev/) for requests — then deals
-short rounds of quick questions ("Who watched this?", "Who missed it?",
+short rounds of quick questions ("Who watched this?", "Who didn't watch it?",
 "Which of these did they watch?"), each followed by a bonus question. Every
 round ends in a recap: round and all-time accuracy counts, your toughest
 question type, a "who are you most like?" peer comparison, and a house fact.
@@ -13,6 +13,18 @@ Between rounds
 there's a leaderboard, a Hall of Achievements, and spoiler-free reveals.
 
 Your data never leaves your network. All integration is read-only.
+
+## A look around
+
+Here's a few screenshots showing the app integrated with your watch/request
+history. Rounds deal one question at a time; a correct guess immediately offers
+a bonus drawn from the same watch facts.
+
+| | |
+|---|---|
+| ![](docs/screenshots/letsplay.png) | ![](docs/screenshots/leaderboard.png) |
+| ![](docs/screenshots/reveal-bonus.png) | ![](docs/screenshots/bonus-other-title.png) |
+| ![](docs/screenshots/settings.png) | ![](docs/screenshots/admin.png) |
 
 ## How a round works
 
