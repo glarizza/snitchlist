@@ -8,6 +8,7 @@ package game
 
 import (
 	"context"
+	"sort"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ const (
 	QBonusOtherWatch = "bonus_other_watcher"
 	QBonusOtherTitle = "bonus_other_title"
 	QWhoRequested    = "who_requested"
+	QBonusOtherReq   = "bonus_other_requested"
 
 	// bonusOptions is the fixed option count for bonus questions —
 	// deliberately easier than main questions.
@@ -293,6 +295,73 @@ func (g *Game) titlesWatchedBy(ctx context.Context, userID int) ([]int, error) {
 	return out, rows.Err()
 }
 
+// titlesRequestedBy returns media ids the user live-requested, request
+// grain (the request analogue of titlesWatchedBy).
+func (g *Game) titlesRequestedBy(ctx context.Context, userID int) ([]int, error) {
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT DISTINCT r.media_id FROM requests r
+		JOIN users u ON u.id = r.requested_by
+		JOIN media m ON m.id = r.media_id AND m.meta_synced_at IS NOT NULL
+		WHERE r.requested_by = ? AND r.deleted = 0 AND r.status <> 3
+		  AND u.deleted = 0 AND u.opted_out = 0
+		ORDER BY r.media_id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// unrequestedTitlesBy returns random titles the user has NOT requested,
+// fresh-first (the request analogue of unwatchedTitlesBy) for bonus decoys.
+func (g *Game) unrequestedTitlesBy(ctx context.Context, userID int, limit int,
+	presented map[int]bool) ([]int, error) {
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT m.id FROM media m
+		WHERE m.meta_synced_at IS NOT NULL
+		  AND m.id NOT IN (SELECT media_id FROM requests
+		                   WHERE requested_by = ? AND deleted = 0 AND status <> 3)
+		ORDER BY RANDOM() LIMIT ?`, userID, limit*3)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var fresh, seen []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if presented[id] {
+			seen = append(seen, id)
+		} else {
+			fresh = append(fresh, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := fresh
+	for _, id := range seen {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, id)
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 // eligibleTitles returns media ids with at least one active watcher,
 // unseen-by-this-player first, random within each group.
 func (g *Game) eligibleTitles(ctx context.Context, playerID int) ([]int, error) {
@@ -462,17 +531,61 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 	if len(available) == 0 {
 		return Question{}, ErrNoRounds
 	}
+	// Mix weighting (owner policy 20261214): with watch material present,
+	// requested mains are rare spice, not a quarter of the rotation — a
+	// large penalty in the least-used count keeps them around 1-in-8 deals.
+	weighted := make(map[string]int, len(available))
+	for _, qt := range available {
+		weighted[qt] = counts[qt]
+	}
+	if g.structureAvailable(ctx, QWhoWatched) && g.structureAvailable(ctx, QWhoRequested) {
+		weighted[QWhoRequested] += requestedMainPenalty
+	}
 	g.rand().Shuffle(len(available), func(i, j int) {
 		available[i], available[j] = available[j], available[i]
 	})
 	best := available[0]
 	for _, qt := range available[1:] {
-		if counts[qt] < counts[best] {
+		if weighted[qt] < weighted[best] {
 			best = qt
 		}
 	}
+	// Builder-failure fallback: walk the rotation weighted-least-used
+	// first; a type that runs dry for this player right now (freshness
+	// exhausted, too few options) yields to the next type instead of
+	// failing the deal — the honest "if we need them" path for requested
+	// mains when the watch pool dries up.
+	order := []string{best}
+	rest := make([]string, 0, len(available)-1)
+	for _, qt := range available {
+		if qt != best {
+			rest = append(rest, qt)
+		}
+	}
+	sort.SliceStable(rest, func(i, j int) bool {
+		return weighted[rest[i]] < weighted[rest[j]]
+	})
+	order = append(order, rest...)
 
-	switch best {
+	for _, qt := range order {
+		q, err := g.buildMain(ctx, qt, playerID, roundID)
+		if err == nil {
+			return q, nil
+		}
+		if !errors.Is(err, ErrNoRounds) && !errors.Is(err, ErrTooFewOptions) {
+			return Question{}, err
+		}
+	}
+	return Question{}, ErrNoRounds
+}
+
+// requestedMainPenalty keeps requested mains rare while watch material
+// exists (see mix weighting above). Tuning knob is this constant.
+const requestedMainPenalty = 8
+
+// buildMain dispatches one main question type.
+func (g *Game) buildMain(ctx context.Context, qt string, playerID, roundID int) (Question, error) {
+	switch qt {
 	case QWhoWatched:
 		return g.buildWhoWatched(ctx, playerID, roundID)
 	case QWhichWatched:
@@ -1154,7 +1267,23 @@ func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt str
 	if mediaID.Valid {
 		mid = int(mediaID.Int64)
 	}
-	// Prefer the structure-native bonus; fall back to the requester bonus.
+	// Ladder per main type (spec 20261214-request-weighting-and-bonus-
+	// ladder): structure-native bonuses first, then the request-grain
+	// "what else has this person requested?" rung, then the requester
+	// bonus only where it stays honest. A requested bonus against the
+	// main's own media is forbidden for who_requested mains — that would
+	// repeat the question the reveal just answered (playtest no-no).
+	firstAnswer := func() int {
+		var ansJSON string
+		_ = g.DB.QueryRowContext(ctx,
+			`SELECT answer_ids FROM questions WHERE id = ?`, mainRoundID).Scan(&ansJSON)
+		var ids []int
+		_ = json.Unmarshal([]byte(ansJSON), &ids)
+		if len(ids) > 0 {
+			return ids[0]
+		}
+		return 0
+	}
 	switch qt {
 	case QWhichWatched:
 		var anchor int
@@ -1162,27 +1291,27 @@ func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt str
 		if b := g.buildBonusOtherTitleFor(ctx, mainRoundID, playerID, anchor, 0); b != nil {
 			return b
 		}
+		if b := g.buildBonusOtherRequestedFor(ctx, mainRoundID, playerID, anchor, 0); b != nil {
+			return b
+		}
 	case QWhoWatched:
 		// "Who was the OTHER watcher?" is retired: the reveal already
 		// names every correct answer, so it would be a freebie (playtest).
-		// The honest bonus is always "what else has this person watched?"
-		// — anchored on the player's correct pick, else the first answer.
+		// The honest bonuses are "what else has this person watched?"
+		// then "what else has this person requested?" — anchored on the
+		// player's correct pick, else the first answer.
 		if bonusAnchor == 0 {
-			var ansJSON string
-			_ = g.DB.QueryRowContext(ctx,
-				`SELECT answer_ids FROM questions WHERE id = ?`, mainRoundID).Scan(&ansJSON)
-			var ids []int
-			_ = json.Unmarshal([]byte(ansJSON), &ids)
-			if len(ids) > 0 {
-				bonusAnchor = ids[0]
-			}
+			bonusAnchor = firstAnswer()
 		}
 		if bonusAnchor != 0 {
 			if b := g.buildBonusOtherTitleFor(ctx, mainRoundID, playerID, bonusAnchor, mid); b != nil {
 				return b
 			}
+			if b := g.buildBonusOtherRequestedFor(ctx, mainRoundID, playerID, bonusAnchor, mid); b != nil {
+				return b
+			}
 		}
-		// Fallbacks. Single watcher: the requester bonus is a near
+		// Fallback. Single watcher: the requester bonus is a near
 		// sure-thing, so keep it only when the watcher didn't request it;
 		// with nothing honest left, offer no bonus at all.
 		watchers, err := g.watchersOf(ctx, mid)
@@ -1197,8 +1326,82 @@ func (g *Game) offerBonus(ctx context.Context, mainRoundID, playerID int, qt str
 			}
 			return nil
 		}
+	case QWhoDidntWatch:
+		if anchor := firstAnswer(); anchor != 0 {
+			if b := g.buildBonusOtherRequestedFor(ctx, mainRoundID, playerID, anchor, mid); b != nil {
+				return b
+			}
+		}
+	case QWhoRequested:
+		// The main already asked who requested this title: the only
+		// honest bonus is what ELSE they requested, else none.
+		if anchor := firstAnswer(); anchor != 0 {
+			if b := g.buildBonusOtherRequestedFor(ctx, mainRoundID, playerID, anchor, mid); b != nil {
+				return b
+			}
+		}
+		return nil
 	}
 	return g.buildBonusRequested(ctx, mainRoundID, playerID, mid)
+}
+
+// buildBonusOtherRequestedFor: a bonus of "another title this person
+// requested" — the request-grain analogue of buildBonusOtherTitleFor.
+func (g *Game) buildBonusOtherRequestedFor(ctx context.Context, mainRoundID, playerID, anchorUser, excludeMedia int) *BonusOffer {
+	if anchorUser == 0 {
+		return nil
+	}
+	requested, err := g.titlesRequestedBy(ctx, anchorUser)
+	if err != nil {
+		return nil
+	}
+	var candidates []int
+	for _, t := range requested {
+		if t == excludeMedia {
+			continue
+		}
+		candidates = append(candidates, t)
+	}
+	// Fresh first: a bonus about an already-shown title is the recycled-
+	// question feel owners complained about.
+	presented, err := g.presentedMedia(ctx, playerID)
+	if err != nil {
+		return nil
+	}
+	var fresh []int
+	for _, t := range candidates {
+		if !presented[t] {
+			fresh = append(fresh, t)
+		}
+	}
+	candidates = fresh
+	if len(candidates) == 0 {
+		return nil
+	}
+	decoys, err := g.unrequestedTitlesBy(ctx, anchorUser, g.optionCount()-1, presented)
+	if err != nil {
+		return nil
+	}
+	ids := append([]int{candidates[0]},
+		g.pickFrom(ctx, decoys, g.optionCount()-1, map[int]bool{candidates[0]: true})...)
+	if len(ids) < 2 {
+		return nil
+	}
+	prompt := bonusPrompt(QBonusOtherReq)
+	if excludeMedia != 0 {
+		var name string
+		_ = g.DB.QueryRowContext(ctx, `
+			SELECT COALESCE(NULLIF(display_name_override,''), display_name)
+			FROM users WHERE id = ?`, anchorUser).Scan(&name)
+		prompt = "Bonus — what else has " + name + " requested?"
+	}
+	q, err := g.insertQuestion(ctx, playerID, QBonusOtherReq, 0, anchorUser, ids,
+		candidates[:1], g.roundOfQuestion(ctx, mainRoundID))
+	if err != nil {
+		return nil
+	}
+	g.linkBonus(ctx, q.ID, mainRoundID)
+	return &BonusOffer{RoundID: q.ID, Prompt: prompt, Options: q.Options}
 }
 
 func bonusPrompt(qt string) string {
@@ -1207,6 +1410,8 @@ func bonusPrompt(qt string) string {
 		return "Bonus — who was the OTHER person who watched this?"
 	case QBonusOtherTitle:
 		return "Bonus — which OTHER title did they watch?"
+	case QBonusOtherReq:
+		return "Bonus — what else has this person requested?"
 	default:
 		return "Bonus — who requested this?"
 	}

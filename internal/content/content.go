@@ -56,7 +56,7 @@ func Tips() []Tip {
 		{
 			ID:         "chips",
 			MinRounds: 1,
-			Text:       "Chips decoded: Seen = they watched it, Missed = they didn't, Which? = which title they watched, Who requested? = who put it on the request list.",
+			Text:       "Chips decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list.",
 		},
 		{
 			ID:         "bonus",
@@ -105,11 +105,13 @@ func TypeName(slug string) string {
 	case "who_watched":
 		return "Seen"
 	case "who_didnt_watch":
-		return "Missed"
+		return "Unseen"   // owner 20261214: "Missed" read as "you missed the question"
 	case "which_watched":
 		return "Which?"
 	case "who_requested":
-		return "Who requested?"
+		return "Requested?"  // owner 20261214: Seerr's word is "request"
+	case "bonus_other_requested":
+		return "Other requests?"
 	default:
 		return slug
 	}

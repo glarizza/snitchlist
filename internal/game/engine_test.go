@@ -1579,3 +1579,174 @@ func seedGameWorldUsersAndMovies(t *testing.T, db *sql.DB, users, movies int) {
 		}
 	}
 }
+
+// --- request weighting & bonus ladder (spec 20261214-request-weighting-and-bonus-ladder.md) ---
+
+func seedRequestPair(t *testing.T, db *sql.DB, id, media, requester int, day int) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO requests
+		(id, media_id, requested_by, status, is_4k, created_at, deleted, synced_at)
+		VALUES (?, ?, ?, 1, 0, ?, 0, '2026-12-11T00:00:00Z')`,
+		id, media, requester, time.Date(2026, 12, 1, 0, 0, day, 0, time.UTC).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestWhoRequestedMainBonusNeverDuplicates: the playtest no-no — a
+// "who requested?" main must never be followed by a same-fact requested
+// bonus; the honest rung is "what else has this person requested?".
+func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 3, 3) // no watch facts: Seerr-only world
+	seedRequestPair(t, db, 1, 1, 2, 1)       // user 2 requested media 1 first
+	seedRequestPair(t, db, 2, 2, 2, 2)       // ... and also media 2
+	g := newGame(t, db)
+	ctx := context.Background()
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	q, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Type != QWhoRequested {
+		t.Fatalf("type = %s, want %s", q.Type, QWhoRequested)
+	}
+	b := g.offerBonus(ctx, q.ID, 1, QWhoRequested,
+		sql.NullInt64{Int64: int64(q.MediaID), Valid: true}, 0)
+	if b == nil {
+		t.Fatal("no bonus offered; expected other-requested")
+	}
+	var bonusQT string
+	if err := db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&bonusQT); err != nil {
+		t.Fatal(err)
+	}
+	if bonusQT == QBonusRequested {
+		t.Fatal("bonus repeats the main question's fact")
+	}
+	if bonusQT != QBonusOtherReq {
+		t.Fatalf("bonus type = %s, want %s", bonusQT, QBonusOtherReq)
+	}
+}
+
+// TestWhoRequestedMainBonusNilWithoutOtherRequests: nothing honest left
+// means no bonus, not a repeat.
+func TestWhoRequestedMainBonusNilWithoutOtherRequests(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 3, 2)
+	seedRequestPair(t, db, 1, 1, 2, 1) // user 2's only request is media 1
+	g := newGame(t, db)
+	ctx := context.Background()
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	q, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := g.offerBonus(ctx, q.ID, 1, QWhoRequested,
+		sql.NullInt64{Int64: int64(q.MediaID), Valid: true}, 0)
+	if b != nil {
+		t.Fatalf("bonus offered (%d) with no honest grain left", b.RoundID)
+	}
+}
+
+// TestWatchMainBonusOtherRequestedRung: watch main whose anchor has no
+// other watched titles but does have other requests gets the request-grain
+// bonus instead of nothing.
+func TestWatchMainBonusOtherRequestedRung(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 3, 3)
+	seedRequestPair(t, db, 1, 1, 2, 1)
+	seedRequestPair(t, db, 2, 2, 2, 2)
+	// user 2 watches media 1 only (no other watched titles).
+	if _, err := db.Exec(`INSERT INTO user_watched
+		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+		VALUES (2, 1, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	g := newGame(t, db)
+	ctx := context.Background()
+	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{2, 3}, []int{2}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched,
+		sql.NullInt64{Int64: 1, Valid: true}, 2)
+	if b == nil {
+		t.Fatal("no bonus; expected other-requested rung")
+	}
+	var bonusQT string
+	if err := db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&bonusQT); err != nil {
+		t.Fatal(err)
+	}
+	if bonusQT != QBonusOtherReq {
+		t.Fatalf("bonus type = %s, want %s", bonusQT, QBonusOtherReq)
+	}
+}
+
+// TestRequestedMainShareWeighted: with watch material present, requested
+// mains stay a minority over many deals.
+func TestRequestedMainShareWeighted(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 4, 4) // watch facts
+	for m := 1; m <= 4; m++ {  // ... and request material
+		seedRequestPair(t, db, 100+m, m, m%4+1, m)
+	}
+	g := newGame(t, db)
+	ctx := context.Background()
+	counts := map[string]int{}
+	for i := 0; i < 40; i++ {
+		if _, err := g.StartRound(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			t.Fatalf("deal %d: %v", i, err)
+		}
+		counts[q.Type]++
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if counts[QWhoRequested] >= counts[QWhoWatched] {
+		t.Errorf("requested mains %d not outnumbered by seen mains %d",
+			counts[QWhoRequested], counts[QWhoWatched])
+	}
+}
+
+// TestDryTypeYieldsToFallback: when the rotation picks a type whose
+// builder runs dry for this player (who_didnt_watch has no non-watchers to
+// offer here), the deal yields to the next available type instead of
+// failing — the mechanism behind "throw in requested ones if we need them".
+func TestDryTypeYieldsToFallback(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 2, 1)
+	seedRequestPair(t, db, 1, 1, 1, 1)
+	// Both users watch the only title: who_didnt_watch is structurally
+	// available but its builder runs dry on option count.
+	for u := 1; u <= 2; u++ {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (?, 1, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGame(t, db)
+	ctx := context.Background()
+	for i := 0; i < 6; i++ {
+		if _, err := g.StartRound(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			t.Fatalf("deal %d failed instead of falling back: %v", i, err)
+		}
+		if q.Type == QWhoDidntWatch {
+			t.Fatal("dealt a type whose builder runs dry; fallback did not fire")
+		}
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
