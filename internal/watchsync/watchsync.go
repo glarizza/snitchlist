@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -431,6 +432,30 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 // guessed (a wrong season number is a wrong fact).
 var seasonNumRE = regexp.MustCompile(`(?i)^\s*season\s+(\d+)\s*$`)
 
+// seasonSpecials is the sentinel for a show's specials season: Tautulli
+// calls it "Specials" (or "Special"), and season 0 already means movie, so
+// specials need their own grain. Player-facing language stays upstream's:
+// "Specials", never "Season 0".
+const seasonSpecials = -1
+
+// parseSeasonTitle maps a Tautulli season title to its season number:
+// "Season 6" -> 6, "Specials"/"Special" -> seasonSpecials. ok=false for
+// titles this build cannot interpret.
+func parseSeasonTitle(title string) (int, bool) {
+	t := strings.TrimSpace(title)
+	if strings.EqualFold(t, "Specials") || strings.EqualFold(t, "Special") {
+		return seasonSpecials, true
+	}
+	if m := seasonNumRE.FindStringSubmatch(t); m != nil {
+		n, err := strconv.Atoi(m[1])
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	return 0, false
+}
+
 // writeFacts upserts (user, season/movie) facts and returns how many were
 // written. PURE SQL — key/season resolution happens in phase A (the
 // resolved / seasonNums maps are passed in), so this runs inside the short
@@ -518,12 +543,9 @@ func (s *Syncer) mapSeason(ctx context.Context, key int) (int, error) {
 		return 0, err
 	}
 	s.clearKeyFailure(ctx, key)
-	m := seasonNumRE.FindStringSubmatch(title)
-	if m == nil {
+	season, ok := parseSeasonTitle(title)
+	if !ok {
 		s.logger().Warn("season title not parsable; skipping fact", "key", key, "title", title)
-		return 0, nil
-	}
-	if _, err := fmt.Sscanf(m[1], "%d", &season); err != nil {
 		return 0, nil
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)

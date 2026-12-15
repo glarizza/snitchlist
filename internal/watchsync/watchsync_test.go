@@ -376,3 +376,21 @@ func TestWatchSyncInsights(t *testing.T) {
 	// (The per-user user_watch_stats assertions were removed with the table:
 	// written-but-never-read, dropped in migration 0013.)
 }
+
+// Tautulli calls the specials season "Specials"/"Special"; the parser must
+// honor that language and keep it distinct from the movie grain (season 0).
+func TestParseSeasonTitleSpecials(t *testing.T) {
+	for _, in := range []string{"Specials", "specials", "Special", "  SPECIALS "} {
+		n, ok := parseSeasonTitle(in)
+		if !ok || n != seasonSpecials {
+			t.Errorf("parseSeasonTitle(%q) = %d, %v; want specials sentinel", in, n, ok)
+		}
+	}
+	n, ok := parseSeasonTitle("Season 6")
+	if !ok || n != 6 {
+		t.Errorf("parseSeasonTitle(Season 6) = %d, %v", n, ok)
+	}
+	if _, ok := parseSeasonTitle("Behind the Scenes"); ok {
+		t.Error("unknown title parsed")
+	}
+}
