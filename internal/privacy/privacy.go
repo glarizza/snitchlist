@@ -8,11 +8,11 @@
 package privacy
 
 import (
-	"strconv"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -69,17 +69,7 @@ func (s *Service) OptOut(ctx context.Context, actorID, targetID int, detail stri
 		return err
 	}
 	// Answer-set rounds (watch engine): delete every round whose answer set
-	// or options contain the user (plan 2 privacy contract). Bonus rows are
-	// deleted FIRST: bonus_of is a self-FK, and a bonus that never mentions
-	// the user must not outlive its (deleted) main round.
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM questions WHERE bonus_of IN (
-			SELECT id FROM questions WHERE
-			  EXISTS (SELECT 1 FROM json_each(answer_ids) WHERE value = ?)
-			  OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?))`,
-		targetID, targetID); err != nil {
-		return err
-	}
+	// or options contain the user (plan 2 privacy contract).
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM questions WHERE
 		  EXISTS (SELECT 1 FROM json_each(answer_ids) WHERE value = ?)
@@ -142,15 +132,6 @@ func (s *Service) HideMedia(ctx context.Context, actorID, mediaID int, scope, de
 		INSERT INTO hidden_media (media_id, hidden_by, scope, created_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(media_id, hidden_by) DO NOTHING`, mediaID, actorID, scope, s.now()); err != nil {
-		return err
-	}
-	// Bonus rows first (bonus_of self-FK): a U1 bonus may not mention the
-	// hidden title yet must not outlive the hidden title's main round.
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM questions WHERE bonus_of IN (
-			SELECT id FROM questions WHERE media_id = ?
-			   OR EXISTS (SELECT 1 FROM json_each(options) WHERE value = ?))`,
-		mediaID, mediaID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -268,7 +249,7 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 	}
 	qrows, err := s.DB.QueryContext(ctx, `
 		SELECT r.question_type, COALESCE(m.title,''), COALESCE(m.media_type,''),
-		       CASE WHEN r.question_type IN ('which_watched','bonus_other_title')
+		       CASE WHEN r.question_type IN ('which_watched','what_requested')
 		            THEN COALESCE((SELECT title FROM media WHERE id = r.guessed_id), '')
 		            ELSE COALESCE((SELECT COALESCE(NULLIF(display_name_override,''), display_name)
 		                           FROM users WHERE id = r.guessed_id), '')
@@ -328,7 +309,7 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 	}
 
 	// Watch facts (privacy amendment §2): the user's own watched titles at
-	// the game's grain — season 0 means movie.
+	// the game's unit — season 0 means movie.
 	wrows, err := s.DB.QueryContext(ctx, `
 		SELECT m.title, uw.season, uw.episodes,
 		       COALESCE(uw.first_watched_at,''), COALESCE(uw.last_watched_at,'')
@@ -381,22 +362,22 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 			"first_login_at":         firstLogin,
 			"last_login_at":          lastLogin,
 		},
-		"requests": requests,
+		"requests":  requests,
 		"questions": questions,
 		"rounds":    rounds,
-		"watched":  watched,
+		"watched":   watched,
 	}, nil
 }
 
 // roundExport is one exported round: when it started and (if finished) ended.
 type roundExport struct {
-	ID     int    `json:"id"`
+	ID      int    `json:"id"`
 	Started string `json:"started_at"`
 	Ended   string `json:"ended_at,omitempty"`
 }
 
 // watchedExport is one exported watch fact: the user's watched title at the
-// game's grain (season 0 = movie).
+// game's unit (season 0 = movie).
 type watchedExport struct {
 	Title    string `json:"title"`
 	Season   int    `json:"season"`

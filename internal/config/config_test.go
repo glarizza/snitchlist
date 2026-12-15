@@ -88,7 +88,7 @@ func TestLoadInvalid(t *testing.T) {
 	cases := map[string][2]string{
 		"SYNC_INTERVAL":      {"notaduration", "SYNC_INTERVAL"},
 		"DATA_START_DATE":    {"yesterday", "DATA_START_DATE"},
-		"ADMIN_PLEX_IDS":      {"1,abc", "ADMIN_PLEX_IDS"},
+		"ADMIN_PLEX_IDS":     {"1,abc", "ADMIN_PLEX_IDS"},
 		"OPTED_OUT_CAN_PLAY": {"maybe", "OPTED_OUT_CAN_PLAY"},
 		"MIN_DECOYS":         {"-1", "MIN_DECOYS"},
 	}

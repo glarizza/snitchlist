@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/glarizza/snitchlist/internal/content"
 	"github.com/glarizza/snitchlist/internal/game"
 )
 
@@ -119,10 +120,11 @@ func (a *App) handleRoundStart(w http.ResponseWriter, r *http.Request) {
 // NO answer field (D13): the correct option is indistinguishable from the
 // decoys until the guess is submitted.
 type roundView struct {
-	RoundID int
-	Type    string
-	Kind    string // "players" | "titles"
-	Prompt  string
+	RoundID   int
+	Type      string
+	TypeLabel string // player-facing question-type name for the chip
+	Kind      string // "players" | "titles"
+	Prompt    string
 	// Negative marks the inverted question ("who DIDN'T watch…") so the
 	// UI can cue it in red — it reads differently from every other
 	// question and players should notice the switch instantly (playtest).
@@ -140,7 +142,7 @@ type roundView struct {
 }
 
 func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
-	v := roundView{RoundID: q.ID, Type: q.Type, Options: q.Options}
+	v := roundView{RoundID: q.ID, Type: q.Type, TypeLabel: content.TypeName(q.Type), Options: q.Options}
 	switch q.Type {
 	case game.QWhoWatched:
 		v.Kind, v.Prompt = "players", "Who watched this?"
@@ -176,6 +178,24 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 				v.Prompt = "Which did FEWER people watch?"
 			}
 		}
+	case game.QWhatRequested:
+		v.Kind = "titles"
+		var name string
+		_ = a.DB.QueryRowContext(r.Context(), `
+			SELECT COALESCE(NULLIF(display_name_override,''), display_name)
+			FROM users WHERE id = ?`, q.UserID).Scan(&name)
+		v.Prompt = "What else has " + name + " requested?"
+	case game.QWatchCount:
+		v.Kind = "titles"
+		// The question is about a title: name it (playtest 20261214:
+		// "How many people watched this?" had no referent).
+		var title string
+		_ = a.DB.QueryRowContext(r.Context(),
+			`SELECT COALESCE(title,'') FROM media WHERE id = ?`, q.MediaID).Scan(&title)
+		if title == "" {
+			title = "this"
+		}
+		v.Prompt = "How many people watched " + title + "?"
 	case game.QWhichWatched:
 		v.Kind = "titles"
 		var name string
@@ -204,8 +224,10 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 
 // hintView drives the hint/retry fragments.
 type hintView struct {
-	RoundID int
-	Options []game.Option
+	RoundID   int
+	Type      string
+	TypeLabel string
+	Options   []game.Option
 	// Media header (populated for the wrong-guess retry fragment so the
 	// content and synopsis survive the swap — playtest, 2026-12-11).
 	Title           string
@@ -257,6 +279,7 @@ func (a *App) handleHint(w http.ResponseWriter, r *http.Request) {
 	qt, _ := a.Game.QuestionType(r.Context(), roundID)
 	a.renderFragment(w, "options.html", hintView{
 		RoundID: roundID, Options: options,
+		Type: qt, TypeLabel: content.TypeName(qt),
 		ShowFifty:       false,
 		ShowFingerprint: !fp && game.FingerprintHintOK(qt),
 	})
@@ -275,7 +298,8 @@ func (a *App) handleSameHint(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
 		return
 	}
-	view := hintView{RoundID: roundID}
+	qt, _ := a.Game.QuestionType(r.Context(), roundID)
+	view := hintView{RoundID: roundID, Type: qt, TypeLabel: content.TypeName(qt)}
 	fp, options, err := a.Game.UseFingerprint(r.Context(), roundID, sess.UserID)
 	switch {
 	case errors.Is(err, game.ErrNoFingerprint):
@@ -366,6 +390,7 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		qt, _ := a.Game.QuestionType(r.Context(), roundID)
 		view := hintView{
 			RoundID: roundID, Options: reveal.Remaining,
+			Type: qt, TypeLabel: content.TypeName(qt),
 			AttemptsLeft:    reveal.AttemptsLeft,
 			ShowFifty:       !fifty && len(reveal.Remaining) > 2 && game.FiftyHintOK(qt),
 			ShowFingerprint: !fp && game.FingerprintHintOK(qt),
@@ -377,29 +402,17 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 	a.Log.Debug("guess scored",
 		"user", sess.UserID, "round", roundID, "guess", guessID,
 		"correct", reveal.Reveal.Correct, "points", reveal.Reveal.Points, "streak", reveal.Reveal.Streak)
-	if reveal.Bonus {
-		// Bonus answers replace the bonus card inside the reveal.
-		a.renderFragment(w, "bonus-result.html", bonusResultView{
-			Correct:     reveal.Reveal.Correct,
-			AnswerNames: reveal.Reveal.AnswerNames,
-			Points:      reveal.Reveal.Points,
-		})
-		return
-	}
-	a.renderFragment(w, "reveal.html", revealView{Reveal: reveal.Reveal, RoundID: roundID})
-}
-
-// bonusResultView is the client-safe projection of a bonus answer.
-type bonusResultView struct {
-	Correct     bool
-	AnswerNames []string
-	Points      int
+	qt, _ := a.Game.QuestionType(r.Context(), roundID)
+	a.renderFragment(w, "reveal.html", revealView{Reveal: reveal.Reveal, RoundID: roundID,
+		Type: qt, TypeLabel: content.TypeName(qt)})
 }
 
 // revealView is the client-safe projection of a reveal.
 type revealView struct {
 	game.Reveal
-	RoundID int
+	RoundID   int
+	Type      string
+	TypeLabel string
 }
 
 func (a *App) renderFragment(w http.ResponseWriter, name string, data any) {

@@ -62,9 +62,9 @@ func (s *Service) ExportPreferences(ctx context.Context) (*PreferenceDocument, e
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			u                                    PrefUser
-			plexID                               sql.NullInt64
-			opted, hideLB, gameAdmin, approved  int
+			u                                  PrefUser
+			plexID                             sql.NullInt64
+			opted, hideLB, gameAdmin, approved int
 		)
 		if err := rows.Scan(&plexID, &u.PlexUsername, &u.DisplayNameOverride,
 			&opted, &hideLB, &gameAdmin, &approved); err != nil {

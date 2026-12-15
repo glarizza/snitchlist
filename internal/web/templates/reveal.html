@@ -1,43 +1,37 @@
-<div id="game" class="card">
-  {{if .HasMedia}}
-    {{if .PosterPath}}
-      <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
-    {{else}}
-      <div class="titlecard">{{.Title}}</div>
-    {{end}}
-    <p class="meta">
-      <span class="badge">{{if eq .MediaType "tv"}}TV{{else}}Movie{{end}}</span>
-      {{if .Year}} · {{.Year}}{{end}}
-    </p>
-    <h2>{{.Title}}</h2>
-  {{end}}
-  {{if .Correct}}
-    <h3 class="correct">🎉 Correct!</h3>
-  {{else}}
-    <h3 class="wrong">❌ Not quite.</h3>
-  {{end}}
-  <p>It was <strong>{{joinNames .AnswerNames}}</strong>.</p>
-  {{if .MatchupCounts}}
-    <p class="meta">📺 Watch counts: {{.MatchupCounts}}</p>
-  {{end}}
-  {{if .Picked}}
-    <p class="meta">👉 You picked: <strong>{{.Picked}}</strong></p>
-  {{end}}
-  <p class="meta">
-    +{{.Points}} pts · streak {{.Streak}} · total {{.TotalPoints}}
-  </p>
-  {{if .Bonus}}
-    <div id="bonus-card" class="card" style="margin-top:1rem">
-      <h3>🎁 {{.Bonus.Prompt}}</h3>
-      {{template "media-legend" .}}
-      <div class="options">
-        {{range .Bonus.Options}}
-          <button class="opt" hx-post="/round/{{$.Bonus.RoundID}}/guess"
-                  hx-target="#bonus-card" hx-swap="outerHTML"
-                  hx-vals='{"guess_id": {{.ID}}}'>{{if eq .Kind "media"}}{{.DisplayName}}{{if .Year}} ({{.Year}}){{end}}{{else}}{{.DisplayName}}{{end}}</button>
+<div id="game" class="card reveal-card {{if .Correct}}reveal-correct{{else}}reveal-wrong{{end}}">
+  <div class="reveal-wrap{{if .HasMedia}} reveal-cols{{end}}">
+    <div class="reveal-media">
+      {{if .HasMedia}}
+        {{if .PosterPath}}
+          <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
+        {{else}}
+          <div class="titlecard">{{.Title}}</div>
         {{end}}
-      </div>
+        <p class="meta">
+          <span class="badge">{{if eq .MediaType "tv"}}TV{{else}}Movie{{end}}</span>
+          {{if .Year}} · {{.Year}}{{end}}
+        </p>
+        <h2>{{.Title}}</h2>
+      {{end}}
     </div>
-  {{end}}
-  <button class="next" hx-post="/round" hx-target="#game" hx-swap="outerHTML">Next →</button>
+    <div class="reveal-body">
+      <p class="question-chip"><span class="chip chip-{{.Type}}">{{.TypeLabel}}</span></p>
+      {{if .Correct}}
+        <h3 class="correct"><span class="verdict-emoji">🎉</span> Correct!</h3>
+      {{else}}
+        <h3 class="wrong"><span class="verdict-emoji">❌</span> Not quite.</h3>
+      {{end}}
+      <p>It was <strong>{{joinNames .AnswerNames}}</strong>.</p>
+      {{if .MatchupCounts}}
+        <p class="meta">📺 Watch counts: {{.MatchupCounts}}</p>
+      {{end}}
+      {{if .Picked}}
+        <p class="meta">👉 You picked: <strong>{{.Picked}}</strong></p>
+      {{end}}
+      <p class="meta">
+        +{{.Points}} pts · streak {{.Streak}} · total {{.TotalPoints}}
+      </p>
+      <button class="next" hx-post="/round" hx-target="#game" hx-swap="outerHTML">Next →</button>
+    </div>
+  </div>
 </div>

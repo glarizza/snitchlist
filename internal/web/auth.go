@@ -1,7 +1,6 @@
 package web
 
 import (
-	"strings"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -16,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -422,7 +422,6 @@ func (a *App) renderError(w http.ResponseWriter, r *http.Request, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	a.Tmpl.ExecuteTemplate(w, "error.html", map[string]string{"Message": msg}) //nolint:errcheck
 }
-
 
 // joinNames renders a name list in readable English: "A", "A and B",
 // "A, B, and c" (Oxford comma for three or more). Deliberately simple —

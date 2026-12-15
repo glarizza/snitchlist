@@ -51,14 +51,17 @@ func seedQuestion(t *testing.T, db *sql.DB, id, player int, qt string,
 	}
 }
 
-func seedBonus(t *testing.T, db *sql.DB, id, player, mainID, correct int) {
+// seedRare inserts an answered rare-question-type: after the uniform
+// question types, the rare types are ordinary questions (spec
+// 20261214-uniform-question-types), so there is no bonus_of to point at.
+func seedBonus(t *testing.T, db *sql.DB, id, player, correct int) {
 	t.Helper()
 	if _, err := db.Exec(`INSERT INTO questions
-		(id, player_id, question_type, options, answer_ids, bonus_of, correct, attempts,
+		(id, player_id, question_type, options, answer_ids, correct, attempts,
 		 created_at, answered_at)
-		VALUES (?, ?, 'bonus_requested', '[]', '[]', ?, ?, 1,
+		VALUES (?, ?, 'watch_count', '[]', '[]', ?, 1,
 		        '2026-12-12T00:00:00Z', '2026-12-12T00:00:01Z')`,
-		id, player, mainID, correct); err != nil {
+		id, player, correct); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -195,17 +198,17 @@ func TestPurist(t *testing.T) {
 	}
 }
 
-func TestBonusBandit(t *testing.T) {
+func TestRareSet(t *testing.T) {
 	db := testDB(t)
 	seedUser(t, db, 1)
 	for i := 0; i < 10; i++ {
 		seedQuestion(t, db, 10+i, 1, "who_watched", nil, nil, 1, 1, 0, 100,
 			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z")
-		seedBonus(t, db, 200+i, 1, 10+i, 1)
+		seedBonus(t, db, 200+i, 1, 1)
 	}
-	unlocked, _ := check(t, db, "bonus_bandit", 1)
+	unlocked, _ := check(t, db, "rare_set", 1)
 	if !unlocked {
-		t.Error("10 correct bonuses should unlock Bonus Bandit")
+		t.Error("10 correct rare-type answers should unlock Rare Set")
 	}
 }
 

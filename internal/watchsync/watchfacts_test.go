@@ -9,12 +9,12 @@ import (
 
 // factRow is one user_watched row as read back by tests.
 type factRow struct {
-	UserID    int
-	MediaID   int
-	Season    int
-	Episodes  sql.NullInt64
-	First     string
-	Last      string
+	UserID   int
+	MediaID  int
+	Season   int
+	Episodes sql.NullInt64
+	First    string
+	Last     string
 }
 
 func watchedFacts(t *testing.T, db *sql.DB) []factRow {
@@ -287,6 +287,7 @@ func TestWatchFactsGrainContract(t *testing.T) {
 		}
 	}
 }
+
 // Permanently-failing metadata keys are negatively cached for the TTL:
 // the first sync pays the failed lookup, later syncs skip it entirely
 // (playtest incident: ~475 orphaned keys re-fetched with 200ms throttle

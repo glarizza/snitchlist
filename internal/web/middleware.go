@@ -13,8 +13,8 @@ type ctxKey int
 
 const (
 	ctxSession ctxKey = iota
-	ctxTrace            // *requestTrace, forensic per-request fields
-	ctxReqID            // request correlation id
+	ctxTrace          // *requestTrace, forensic per-request fields
+	ctxReqID          // request correlation id
 )
 
 // withSession resolves the session cookie (sliding expiry), injects the

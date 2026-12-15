@@ -79,11 +79,11 @@ func (k *FlexKey) UnmarshalJSON(data []byte) error {
 
 type HistoryRow struct {
 	RatingKey            FlexKey `json:"rating_key"`
-	ParentRatingKey      FlexKey `json:"parent_rating_key"`       // episodes: the season
+	ParentRatingKey      FlexKey `json:"parent_rating_key"`      // episodes: the season
 	GrandparentRatingKey FlexKey `json:"grandparent_rating_key"` // episodes: the show
-	MediaType            string  `json:"media_type"` // movie | episode | tv ...
-	Date                 int64   `json:"date"`       // epoch seconds
-	UserID               int64   `json:"user_id"`    // Plex user id
+	MediaType            string  `json:"media_type"`             // movie | episode | tv ...
+	Date                 int64   `json:"date"`                   // epoch seconds
+	UserID               int64   `json:"user_id"`                // Plex user id
 }
 
 type historyPage struct {

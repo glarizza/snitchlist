@@ -1,0 +1,61 @@
+/* SnitchList shared presentation: chips, reveal state cues, responsive
+   layout. Loaded AFTER each page's inline <style> so these rules win ties
+   without rewriting per-template styles. Mobile layout is unchanged from
+   before this sheet existed; every rule below is additive and gated behind
+   a min-width query where it changes geometry. */
+
+/* --- question-type chips (player-facing names; slug stays internal) --- */
+.chip {
+  display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px;
+  font-size: 0.75rem; font-weight: 700; letter-spacing: 0.01em;
+}
+.chip-who_watched       { background: #1d3a24; color: #7ee2a0; }
+.chip-who_didnt_watch   { background: #3a1d1d; color: #ff9a9a; }
+.chip-which_watched     { background: #3a2f14; color: #ffd479; }
+.chip-who_requested     { background: #2b1d3a; color: #c9a0ff; }
+.chip-head_to_head      { background: #14303a; color: #79d4ff; }
+.chip-watch_count      { background: #14303a; color: #79d4ff; }
+.chip-what_requested   { background: #2b1d3a; color: #c9a0ff; }
+.question-chip { margin: 0 0 0.4rem 0; }
+
+/* --- state cues: the border carries the verdict (playtest 20261214:
+   lean into the border colour, not a painted panel). A faint wash stays
+   behind it so the two states still separate by lightness in grayscale and
+   under red-green colorblindness; icon and words carry it independently. --- */
+.reveal-correct { background: rgba(63, 185, 80, 0.12); border: 4px solid #3fb950; }
+.reveal-wrong   { background: rgba(248, 81, 73, 0.10); border: 4px solid #f85149; }
+.reveal-correct h3.correct { color: #7ee2a0; font-size: 1.7rem; margin: 0.4rem 0; }
+.reveal-wrong   h3.wrong   { color: #ff9a9a; font-size: 1.7rem; margin: 0.4rem 0; }
+.verdict-emoji {
+  font-size: 3rem; line-height: 1; vertical-align: middle;
+  margin-right: 0.4rem;
+}
+
+/* The way forward is impossible to miss: full-width, high contrast,
+   bold (playtest 20261214: "Next button is VERY hard to find"). */
+.next {
+  display: block; width: 100%; margin-top: 1.1rem;
+  padding: 0.95rem 1rem; font-size: 1.2rem; font-weight: 700;
+  background: #e5a00d; color: #000; border: none; border-radius: 12px;
+  cursor: pointer;
+}
+
+/* --- responsive: two breakpoints, no more (spec 20261214 R4) --- */
+@media (min-width: 60rem) {
+  .play-wrap { max-width: 44rem; }
+  .wrap-wide { max-width: 60rem; }
+  /* recap: types breakdown beside the notes, not stacked under them */
+  .recap-grid {
+    display: grid; grid-template-columns: 1fr 1fr;
+    gap: 1.2rem; align-items: start;
+  }
+}
+@media (min-width: 40rem) {
+  /* options two-up when there is room; phones keep the single column */
+  .options { grid-template-columns: 1fr 1fr; }
+  /* reveal: poster left, facts right */
+  .reveal-card .reveal-cols {
+    display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
+    gap: 0 1.2rem; align-items: start;
+  }
+}

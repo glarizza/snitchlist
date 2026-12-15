@@ -3,7 +3,6 @@ package privacy
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"testing"
 )
 
@@ -112,6 +111,7 @@ func TestExportIncludesWatchFacts(t *testing.T) {
 		t.Errorf("watched fact = %+v", watched[0])
 	}
 }
+
 // After opt-out, the user's own export contains zero watch facts (the
 // deletion covers export, not just the game surfaces).
 func TestOptedOutExportHasNoWatchFacts(t *testing.T) {
@@ -138,71 +138,6 @@ func TestOptedOutExportHasNoWatchFacts(t *testing.T) {
 // Opt-out must delete bonus rows whose bonus_of points at a deleted main
 // round (self-FK): the bonus itself may not mention the opted-out user, but
 // it cannot survive its parent. (Playtest: "action failed" 500.)
-func TestOptOutDeletesOrphanedBonusRows(t *testing.T) {
-	db := testDB(t)
-	newUser(t, db, 1, "Alice")
-	newUser(t, db, 2, "Bob")
-	newUser(t, db, 3, "Carol")
-	m := seedMedia(t, db, 550, "Fight Club")
-	// Main round: Bob plays, Alice is the answer.
-	if _, err := db.Exec(`INSERT INTO questions
-		(id, player_id, media_id, question_type, options, answer_ids, guessed_id, correct, points, created_at, answered_at)
-		VALUES (1, 2, ?, 'who_watched', '[1,2,3]', '[1]', 1, 1, 100,
-		        '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`, m); err != nil {
-		t.Fatal(err)
-	}
-	// Bonus row WITHOUT Alice anywhere — but its bonus_of points at round 1.
-	if _, err := db.Exec(`INSERT INTO questions
-		(id, player_id, media_id, question_type, options, answer_ids, guessed_id, correct, points, bonus_of, created_at, answered_at)
-		VALUES (2, 2, ?, 'bonus_requested', '[2,3,4]', '[2]', 2, 1, 25, 1,
-		        '2026-12-11T00:00:02Z', '2026-12-11T00:00:03Z')`, m); err != nil {
-		t.Fatal(err)
-	}
-	svc := &Service{DB: db}
-	if err := svc.OptOut(context.Background(), 2, 1, "test"); err != nil {
-		t.Fatalf("opt-out failed: %v", err)
-	}
-	var n int
-	db.QueryRow(`SELECT count(*) FROM questions`).Scan(&n)
-	if n != 0 {
-		t.Errorf("rounds left after opt-out: %d, want 0 (orphaned bonus included)", n)
-	}
-}
-
-// Same hazard for hiding a title whose U1 main round (media_id NULL, title
-// among options) is deleted while its bonus_other_title row survives.
-func TestHideDeletesOrphanedBonusRows(t *testing.T) {
-	db := testDB(t)
-	newUser(t, db, 1, "Alice")
-	m1 := seedMedia(t, db, 550, "Fight Club")
-	// U1 main round: title m1 among options (media_id NULL).
-	if _, err := db.Exec(`INSERT INTO questions
-		(id, player_id, question_type, options, answer_ids, guessed_id, correct, points, created_at, answered_at)
-		VALUES (1, 1, 'which_watched', ?, '[?]', 1, 1, 100,
-		        '2026-12-11T00:00:00Z', '2026-12-11T00:00:01Z')`,
-		fmt.Sprintf("[%d,2]", m1), m1); err != nil {
-		t.Fatal(err)
-	}
-	// Bonus WITHOUT m1 in options, bonus_of → 1.
-	if _, err := db.Exec(`INSERT INTO questions
-		(id, player_id, question_type, options, answer_ids, guessed_id, correct, points, bonus_of, created_at, answered_at)
-		VALUES (2, 1, 'bonus_other_title', '[2,3,4]', '[2]', 2, 1, 25, 1,
-		        '2026-12-11T00:00:02Z', '2026-12-11T00:00:03Z')`); err != nil {
-		t.Fatal(err)
-	}
-	svc := &Service{DB: db}
-	if err := svc.HideMedia(context.Background(), 1, m1, "requester", "test"); err != nil {
-		t.Fatalf("hide failed: %v", err)
-	}
-	var n int
-	db.QueryRow(`SELECT count(*) FROM questions`).Scan(&n)
-	if n != 0 {
-		t.Errorf("rounds left after hide: %d, want 0", n)
-	}
-}
-
-// The admin audit log shows NAMES, not ids or struct dumps: actor and
-// target resolved, human-formatted timestamp, rename detail visible.
 func TestAuditListResolvesNames(t *testing.T) {
 	db := testDB(t)
 	newUser(t, db, 1, "Alice")

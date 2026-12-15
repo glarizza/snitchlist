@@ -22,11 +22,11 @@ func Healthz(db *sql.DB) http.HandlerFunc {
 			Media    int `json:"media"`
 		}
 		resp := struct {
-			OK          bool   `json:"ok"`
-			Reason      string `json:"reason,omitempty"`
-			Version     string `json:"version"`
-			LastSyncOK  string `json:"lastSyncOkAt,omitempty"`
-			LastAttempt string `json:"lastSyncAttemptAt,omitempty"`
+			OK          bool    `json:"ok"`
+			Reason      string  `json:"reason,omitempty"`
+			Version     string  `json:"version"`
+			LastSyncOK  string  `json:"lastSyncOkAt,omitempty"`
+			LastAttempt string  `json:"lastSyncAttemptAt,omitempty"`
 			Counts      *counts `json:"counts,omitempty"`
 		}{Version: version.Short()}
 

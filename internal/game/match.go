@@ -67,7 +67,7 @@ func (g *Game) DealQuestion(ctx context.Context, playerID int) (Question, *Recap
 				qerr := g.DB.QueryRowContext(ctx, `
 					SELECT COUNT(*) FROM questions
 					WHERE round_id = ? AND player_id = ?
-					  AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+					  AND answered_at IS NOT NULL`,
 					rid, playerID).Scan(&answered)
 				if qerr == nil && answered > 0 {
 					_, uerr := g.DB.ExecContext(ctx,
@@ -143,7 +143,7 @@ func (g *Game) endRoundIfNeeded(ctx context.Context, roundID int) error {
 	var done int
 	err := g.DB.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM questions
-		WHERE round_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+		WHERE round_id = ? AND answered_at IS NOT NULL`,
 		roundID).Scan(&done)
 	if err != nil {
 		return err
@@ -268,7 +268,7 @@ func (g *Game) RoundRecap(ctx context.Context, playerID int) (Recap, error) {
 		       COALESCE(SUM(CASE WHEN correct = 1 AND attempts = 1 THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(hint_used), 0)
 		FROM questions
-		WHERE round_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+		WHERE round_id = ? AND answered_at IS NOT NULL`,
 		roundID).Scan(&r.Total, &r.Correct, &r.Points, &r.FirstTry, &r.Hints)
 	if err != nil {
 		return Recap{}, err
@@ -278,7 +278,7 @@ func (g *Game) RoundRecap(ctx context.Context, playerID int) (Recap, error) {
 	// rounds (created_at order) that were correct on the first attempt.
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT correct, attempts FROM questions
-		WHERE round_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
+		WHERE round_id = ? AND answered_at IS NOT NULL
 		ORDER BY created_at, id`, roundID)
 	if err != nil {
 		return Recap{}, err
@@ -314,7 +314,7 @@ func (g *Game) RoundRecap(ctx context.Context, playerID int) (Recap, error) {
 			       COALESCE(SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END), 0)
 			FROM questions
 			WHERE round_id = ? AND question_type = ?
-			  AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+			  AND answered_at IS NOT NULL`,
 			roundID, qt).Scan(&row.RoundTotal, &row.RoundCorrect); err != nil {
 			return Recap{}, err
 		}
@@ -323,7 +323,7 @@ func (g *Game) RoundRecap(ctx context.Context, playerID int) (Recap, error) {
 			       COALESCE(SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END), 0)
 			FROM questions
 			WHERE player_id = ? AND question_type = ?
-			  AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+			  AND answered_at IS NOT NULL`,
 			playerID, qt).Scan(&row.AllTotal, &row.AllCorrect); err != nil {
 			return Recap{}, err
 		}
@@ -383,14 +383,14 @@ func (g *Game) career(ctx context.Context, playerID int) (Career, error) {
 	// points of their own).
 	if err := g.DB.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(points), 0) FROM questions
-		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+		WHERE player_id = ? AND answered_at IS NOT NULL`,
 		playerID).Scan(&c.Points); err != nil {
 		return Career{}, err
 	}
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT question_type, correct, attempts
 		FROM questions
-		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
+		WHERE player_id = ? AND answered_at IS NOT NULL
 		ORDER BY created_at, id`, playerID)
 	if err != nil {
 		return Career{}, err
@@ -469,7 +469,7 @@ func (g *Game) closestPeer(ctx context.Context, playerID int) (*RecapPeer, strin
 			SELECT question_type, COUNT(*),
 			       COALESCE(SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END), 0)
 			FROM questions
-			WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
+			WHERE player_id = ? AND answered_at IS NOT NULL
 			GROUP BY question_type`, uid)
 		if err != nil {
 			return nil, 0, false

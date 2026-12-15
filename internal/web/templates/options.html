@@ -21,8 +21,10 @@
   🎬 movie · 📺 TV season · S2 = the seasons that person watched
 </p>
 {{end}}
+<div class="options">
 {{range .Options}}
   <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"
           hx-vals='{"guess_id": {{.ID}}}'>{{if eq .Kind "media"}}{{.DisplayName}}{{if .Year}} ({{.Year}}){{end}}{{else}}{{.DisplayName}}{{end}}</button>
 {{end}}
+</div>
 {{template "hint-buttons" .}}
