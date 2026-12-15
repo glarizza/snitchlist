@@ -192,7 +192,7 @@ func checkPurist(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 func checkBonusBandit(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	var n int
 	// Rare question types answered correctly (spec 20261214-uniform: the
-	// bonus bandit is about rare grains, however they are delivered).
+	// bonus bandit is about rare question types, however they are delivered).
 	err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM questions
 		WHERE player_id = ? AND correct = 1

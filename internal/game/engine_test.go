@@ -2,6 +2,7 @@ package game
 
 import (
 	"context"
+	"strconv"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -379,18 +380,56 @@ func TestFingerprintShowsAnotherWatchedTitle(t *testing.T) {
 
 // Rare question types are ordinary questions (spec 20261214-uniform): each builds
 // through the deal path like any other type, carries the configured guess
-// count, and the count grain keeps its four fixed buckets.
-func TestRareGrainsAreOrdinaryQuestions(t *testing.T) {
-	// Each grain gets a fresh world: within-round and presented-media
-	// freshness are per player history, and a sibling grain's options must
-	// not starve the next grain's candidate pool.
+// count, and the count type keeps its four fixed buckets.
+// A single-title answer reveals its correct artwork even when the question
+// carried no media of its own (playtest 20261214: Which? reveals showed
+// nothing; the answer should have art).
+func TestSingleTitleAnswerRevealsArtwork(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db)
+	var mediaID int
+	if err := db.QueryRow(`SELECT id FROM media ORDER BY id LIMIT 1`).Scan(&mediaID); err != nil {
+		t.Fatal(err)
+	}
+	r := g.buildReveal(ctx, 1, QWhichWatched, 1, sql.NullInt64{}, []int{mediaID}, true, 50, 1, 1)
+	if !r.HasMedia || r.Title == "" {
+		t.Errorf("single-title answer reveal without artwork: %+v", r)
+	}
+	// A correct pick among several correct titles shows the pick's art,
+	// matching the narrowed "It was …" line (playtest 20261214).
+	var otherID int
+	if err := db.QueryRow(`SELECT id FROM media WHERE id != ? ORDER BY id LIMIT 1`, mediaID).Scan(&otherID); err != nil {
+		t.Fatal(err)
+	}
+	r = g.buildReveal(ctx, 1, QWhichWatched, 1, sql.NullInt64{}, []int{otherID, mediaID}, true, 50, 1, mediaID)
+	if !r.HasMedia {
+		t.Fatalf("multi-title correct reveal without artwork: %+v", r)
+	}
+	var want string
+	db.QueryRow(`SELECT title FROM media WHERE id = ?`, mediaID).Scan(&want)
+	if r.Title != want {
+		t.Errorf("multi-title reveal art = %q, want the pick %q", r.Title, want)
+	}
+	// A wrong guess on a multi-title set names them all and stays text-only.
+	r = g.buildReveal(ctx, 1, QWhichWatched, 1, sql.NullInt64{}, []int{otherID, mediaID}, false, 0, 0, otherID)
+	if r.HasMedia {
+		t.Errorf("wrong multi-title reveal should stay text-only: %+v", r)
+	}
+}
+
+func TestRareTypesAreOrdinaryQuestions(t *testing.T) {
+	// Each rare type gets a fresh world: within-round and presented-media
+	// freshness are per player history, and a sibling rare type's options must
+	// not starve the next rare type's candidate pool.
 	for _, qt := range []string{QBonusOtherTitle, QBonusOtherReq, QBonusOtherWatch, QBonusCount} {
 		t.Run(qt, func(t *testing.T) {
 			db := testDB(t)
 			seedGameWorld(t, db, 16, 16)
 			ctx := context.Background()
 			// Requests on half the titles, by a single user: the
-			// other-requested grain needs candidates and decoys.
+			// other-requested type needs candidates and decoys.
 			for m := 1; m <= 8; m++ {
 				if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
 					VALUES (?, ?, ?, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`, 9000+m, m, 2); err != nil {
@@ -686,7 +725,7 @@ func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
 		correct = 1, points = 100 WHERE id = ?`, main.ID); err != nil {
 		t.Fatal(err)
 	}
-	// The single-watcher grain builds standalone now: anchor on the one
+	// The single-watcher type builds standalone now: anchor on the one
 	// watcher of the title and it must come back as an ordinary question.
 	var watcher int
 	if err := db.QueryRow(`SELECT user_id FROM user_watched WHERE media_id = 1 LIMIT 1`).Scan(&watcher); err != nil {
@@ -1132,7 +1171,7 @@ func TestTitlesWatchedByDedupesSeasons(t *testing.T) {
 }
 
 // Media options carry the type marker and, for TV titles the anchor watched,
-// the seasons — so season-grain facts are visible.
+// the seasons — so season-granularity facts are visible.
 func TestMediaOptionMarkersAndSeasons(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
@@ -1517,7 +1556,7 @@ func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
 	if q.Type != QWhoRequested {
 		t.Fatalf("type = %s, want %s", q.Type, QWhoRequested)
 	}
-	// The other-requested grain is an ordinary question now (spec
+	// The other-requested type is an ordinary question now (spec
 	// 20261214-uniform U1): it builds standalone, and question identity
 	// (content + type) plus within-round dedup keep it from repeating the
 	// main's fact without any nesting machinery.
@@ -1550,9 +1589,10 @@ func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
 
 func TestRequestedMainShareWeighted(t *testing.T) {
 	db := testDB(t)
-	seedGameWorld(t, db, 4, 10) // watch facts; ten movies so a round can
+	seedGameWorld(t, db, 4, 250) // watch facts; a pool wide enough that the
+	// weighting comparison is about the gate, not pool luck
 	// fill even though head_to_head deals consume two subjects at once
-	for m := 1; m <= 4; m++ { // ... and request material
+	for m := 1; m <= 12; m++ { // ... and request material
 		seedRequestPair(t, db, 100+m, m, m%4+1, m)
 	}
 	g := newGame(t, db)
@@ -1965,7 +2005,7 @@ func TestHeadToHeadUnavailableOnBlowouts(t *testing.T) {
 	}
 }
 
-// The recap's by-type rows must list every main grain, including the new
+// The recap's by-type rows must list every main type, including the new
 // head-to-head (playtest 2026-12-14: round #3 played a matchup and the
 // recap showed no row for it).
 func TestRecapIncludesHeadToHead(t *testing.T) {
@@ -1976,6 +2016,23 @@ func TestRecapIncludesHeadToHead(t *testing.T) {
 			if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
 				VALUES (?, 'P' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
 				t.Fatal(err)
+			}
+		}
+		// Widen the watched pool: the fill loop answers a whole match and
+		// must never run dry mid-walk (freshness consumes presented media).
+		for m := 20; m <= 33; m++ {
+			if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+				VALUES (?, 900+?, 'movie', ?, 2020, '2026-12-11T00:00:00Z')`, m, m,
+				`Recap World Title `+strconv.Itoa(m)); err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range []int{1, 2} {
+				if _, err := db.Exec(`INSERT INTO user_watched
+					(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+					VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+					u, m); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		counts := map[int][]int{

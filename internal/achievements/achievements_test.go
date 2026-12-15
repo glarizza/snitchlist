@@ -51,8 +51,8 @@ func seedQuestion(t *testing.T, db *sql.DB, id, player int, qt string,
 	}
 }
 
-// seedRare inserts an answered rare-grain question: after the uniform
-// question types, bonus-origin grains are ordinary questions (spec
+// seedRare inserts an answered rare-question-type: after the uniform
+// question types, the rare types are ordinary questions (spec
 // 20261214-uniform-question-types), so there is no bonus_of to point at.
 func seedBonus(t *testing.T, db *sql.DB, id, player, correct int) {
 	t.Helper()

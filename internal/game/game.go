@@ -1325,20 +1325,6 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 		Streak:      streak,
 		TotalPoints: g.totalPoints(ctx, playerID),
 	}
-	// Correct-answer artwork wherever the answer is a single title
-	// (spec 20261214-uniform U7): the title a question was ABOUT is not
-	// always the title its answer IS — Which? and Other titles? reveal the
-	// correct poster from the option set when the question carries none.
-	if !mediaID.Valid && len(answerIDs) == 1 &&
-		(qt == QWhichWatched || qt == QBonusOtherTitle) {
-		var title, poster, mtype string
-		var year int
-		if err := g.DB.QueryRowContext(ctx, `
-			SELECT COALESCE(title,''), COALESCE(year,0), COALESCE(poster_path,''), media_type
-			FROM media WHERE id = ?`, answerIDs[0]).Scan(&title, &year, &poster, &mtype); err == nil {
-			r.HasMedia, r.Title, r.Year, r.PosterPath, r.MediaType = true, title, year, poster, mtype
-		}
-	}
 	names := answerIDs
 	if correct {
 		for _, a := range answerIDs {
@@ -1346,6 +1332,24 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 				names = []int{a}
 				break
 			}
+		}
+	}
+	// Correct-answer artwork wherever the reveal NAMES a single title
+	// (spec 20261214-uniform U7 + playtest 20261214): the title a question
+	// was ABOUT is not always the title its answer IS — Which? and Other
+	// titles? reveal the poster from the option set when the question
+	// carries none. A correct guess narrows the names to the pick, so a
+	// multi-title answer set still shows the art of what the player
+	// actually chose; a wrong guess on a multi-title set names them all
+	// and stays text-only — no single poster exists to fake.
+	if !mediaID.Valid && len(names) == 1 &&
+		(qt == QWhichWatched || qt == QBonusOtherTitle) {
+		var title, poster, mtype string
+		var year int
+		if err := g.DB.QueryRowContext(ctx, `
+			SELECT COALESCE(title,''), COALESCE(year,0), COALESCE(poster_path,''), media_type
+			FROM media WHERE id = ?`, names[0]).Scan(&title, &year, &poster, &mtype); err == nil {
+			r.HasMedia, r.Title, r.Year, r.PosterPath, r.MediaType = true, title, year, poster, mtype
 		}
 	}
 	for _, o := range g.optionsByIDs(ctx, optionKind(qt), names, 0) {

@@ -56,12 +56,7 @@ func Tips() []Tip {
 		{
 			ID:        "chips", // internal key; player-facing copy says "question types"
 			MinRounds: 1,
-			Text:      "Question types, decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list, Matchup? = which of the two titles more (or fewer) people watched.",
-		},
-		{
-			ID:        "bonus",
-			MinRounds: 2,
-			Text:      "Every main question hides a bonus worth 25 points — sometimes about the very person the main question was about, sometimes about a different title or how many people watched it.",
+			Text:      "Question types, decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list, Head-to-head? = which of the two people more (or fewer) watched.",
 		},
 	}
 }

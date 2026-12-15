@@ -1,12 +1,12 @@
 package game
 
 // The question-type registry (spec 20261214-count-and-head-to-head, C7;
-// simplified by spec 20261214-uniform-question-types): every grain declares
+// simplified by spec 20261214-uniform-question-types): every question type declares
 // its kind, its option count, its attempt cap, its base points and which
 // hints may fire. There is no "role": every type is a question dealt as its
 // own slot (owner ruling 20261214). Option counts and attempt caps come from
 // the two env knobs except where a type is definitional — the matchup is
-// two titles and the count grain's four buckets are its answer space.
+// two titles and the count type's four buckets are its answer space.
 // Answer identity stays (content, type) — options remain incidental
 // (playtest feedback 20261214); the registry never touches that.
 

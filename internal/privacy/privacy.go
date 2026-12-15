@@ -309,7 +309,7 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 	}
 
 	// Watch facts (privacy amendment §2): the user's own watched titles at
-	// the game's grain — season 0 means movie.
+	// the game's unit — season 0 means movie.
 	wrows, err := s.DB.QueryContext(ctx, `
 		SELECT m.title, uw.season, uw.episodes,
 		       COALESCE(uw.first_watched_at,''), COALESCE(uw.last_watched_at,'')
@@ -377,7 +377,7 @@ type roundExport struct {
 }
 
 // watchedExport is one exported watch fact: the user's watched title at the
-// game's grain (season 0 = movie).
+// game's unit (season 0 = movie).
 type watchedExport struct {
 	Title    string `json:"title"`
 	Season   int    `json:"season"`

@@ -20,17 +20,26 @@
 .chip-bonus_other_requested { background: #2b1d3a; color: #c9a0ff; }
 .question-chip { margin: 0 0 0.4rem 0; }
 
-/* --- reveal state cues: lightness polarity first, hue as reinforcement.
-   Correct lights up; wrong sinks toward the page background. The two washes
-   differ ~19x in relative luminance, so the verdict survives grayscale and
-   red-green colorblindness; icon and words carry it independently. --- */
-.reveal-correct { background: #2f6b3f; border: 3px solid #3fb950; }
-.reveal-wrong   { background: #171012; border: 3px solid #f85149; }
-.reveal-correct h3.correct { color: #7ee2a0; }
-.reveal-wrong   h3.wrong   { color: #ff9a9a; }
+/* --- state cues: the border carries the verdict (playtest 20261214:
+   lean into the border colour, not a painted panel). A faint wash stays
+   behind it so the two states still separate by lightness in grayscale and
+   under red-green colorblindness; icon and words carry it independently. --- */
+.reveal-correct { background: rgba(63, 185, 80, 0.12); border: 4px solid #3fb950; }
+.reveal-wrong   { background: rgba(248, 81, 73, 0.10); border: 4px solid #f85149; }
+.reveal-correct h3.correct { color: #7ee2a0; font-size: 1.7rem; margin: 0.4rem 0; }
+.reveal-wrong   h3.wrong   { color: #ff9a9a; font-size: 1.7rem; margin: 0.4rem 0; }
 .verdict-emoji {
-  font-size: 2.2rem; line-height: 1; vertical-align: middle;
-  margin-right: 0.35rem;
+  font-size: 3rem; line-height: 1; vertical-align: middle;
+  margin-right: 0.4rem;
+}
+
+/* The way forward is impossible to miss: full-width, high contrast,
+   bold (playtest 20261214: "Next button is VERY hard to find"). */
+.next {
+  display: block; width: 100%; margin-top: 1.1rem;
+  padding: 0.95rem 1rem; font-size: 1.2rem; font-weight: 700;
+  background: #e5a00d; color: #000; border: none; border-radius: 12px;
+  cursor: pointer;
 }
 
 /* Nested bonus card inside a washed reveal: a tinted shade of the wash,

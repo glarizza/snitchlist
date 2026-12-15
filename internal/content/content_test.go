@@ -63,8 +63,13 @@ func TestPickDeterministicAndGated(t *testing.T) {
 			seen[tip.ID] = true
 		}
 	}
-	if !seen["bonus"] {
-		t.Error("bonus tip never appeared once the player reached 2 matches")
+	if !seen["chips"] {
+		t.Error("decoded tip never appeared")
+	}
+	for id := range seen {
+		if id == "bonus" {
+			t.Error("stale bonus tip still served: the bonus mechanism is retired")
+		}
 	}
 }
 
