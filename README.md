@@ -31,18 +31,33 @@ single title is the answer.
 
 ## Question types
 
-| Type | Asks | Dealt |
-| --- | --- | --- |
-| **Watched** | who watched this title? | everyday rotation |
-| **Didn't Watch** | who has not watched this title? | everyday rotation |
-| **Which title?** | which of these titles has this person watched? | everyday rotation |
-| **Matchup** | of these two people, which watched this title more (or fewer)? | everyday rotation |
-| **Requested?** | who put this title on the request list? | rare (~1-in-8) |
-| **Also requested?** | what else has this person requested? | rare (~1-in-8) |
-| **How many watched?** | how many people watched this title? | rare (~1-in-8) |
+Seven questions, one concept. Each card shows one question and its answer
+choices; you pick one option, and the reveal explains the fact behind it.
 
-Matchup is definitional: two options, one guess. How many watched? always
-offers its four fixed buckets (0 / 1 / 2 / 3+).
+- **Watched** — "Who watched this title?" Pick the housemate who watched it.
+  Everyday rotation.
+- **Didn't Watch** — "Who has NOT watched this title?" Pick the housemate who
+  hasn't. Only dealt when at least five people have watched, so the question
+  stays fair. Everyday rotation.
+- **Which title?** — "Which of these titles has this person watched?" The
+  choices are titles; the fact is about a person. Everyday rotation.
+- **Matchup** — two titles side by side, posters and all. The card asks which
+  one MORE people watched — or sometimes FEWER — so you are comparing two
+  titles' watch counts, never two people's. One guess only: a wrong first
+  pick is the answer. Everyday rotation.
+- **Requested?** — "Who requested this content in Seerr?" Pick the housemate
+  who put it on the request list. Rare: dealt on about one deal in eight.
+- **Also requested?** — "What else has this person requested in Seerr?" The
+  choices are titles from that person's request list; the fact is what they
+  asked for, not who they are. Rare: about one deal in eight.
+- **How many watched?** — "How many people watched this title?" The choices
+  are four fixed buckets (0, 1, 2, 3+); pick the bucket the real count falls
+  in. Rare: about one deal in eight.
+
+Everyday types rotate through the round; the rare three wait for the
+one-in-eight gate. Hints are per type — 50/50 trims wrong answers, the
+fingerprint shows one thing the person also watched — and each hint costs
+points.
 
 ## How a round works
 
