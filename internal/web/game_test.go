@@ -633,6 +633,32 @@ func TestWatchedCountPluralizes(t *testing.T) {
 // End-to-end: five finalized rounds end the match; the next deal renders
 // the recap (scorecard, "Play again", "Did you know?"); /round/start opens
 // a fresh match and deals straight into a question.
+// The what-requested prompt names its anchor (playtest 20261214:
+// "What else has requested?" with an empty name slot).
+func TestWhatRequestedPromptNamesTheAnchor(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	var anchorName string
+	err := db.QueryRow(`SELECT COALESCE(NULLIF(display_name_override,''), display_name)
+		FROM users WHERE id = 2`).Scan(&anchorName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO questions
+		(id, player_id, question_type, options, answer_ids, user_id, created_at)
+		VALUES (7100, ?, 'what_requested', '[1,2]', '[1]', 2,
+		        '2026-12-14T20:00:00Z')`, playerID); err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodPost, "/round", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("round = %d", w.Code)
+	}
+	want := "What else has " + anchorName + " requested?"
+	if !strings.Contains(w.Body.String(), want) {
+		t.Errorf("prompt missing anchor name; want %q:\n%s", want, w.Body.String())
+	}
+}
+
 func TestMatchRecapFlow(t *testing.T) {
 	app, db, playerID, token := gameWorld(t)
 	// The deal limiter is per-minute; a full match walk would trip it. The
