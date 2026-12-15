@@ -31,33 +31,20 @@ single title is the answer.
 
 ## Question types
 
-Seven questions, one concept. Each card shows one question and its answer
-choices; you pick one option, and the reveal explains the fact behind it.
+Seven questions, one concept: each card shows one question and its answer
+choices.
 
-- **Watched** — "Who watched this title?" Pick the housemate who watched it.
-  Everyday rotation.
-- **Didn't Watch** — "Who has NOT watched this title?" Pick the housemate who
-  hasn't. Only dealt when at least five people have watched, so the question
-  stays fair. Everyday rotation.
-- **Which title?** — "Which of these titles has this person watched?" The
-  choices are titles; the fact is about a person. Everyday rotation.
-- **Matchup** — two titles side by side, posters and all. The card asks which
-  one MORE people watched — or sometimes FEWER — so you are comparing two
-  titles' watch counts, never two people's. One guess only: a wrong first
-  pick is the answer. Everyday rotation.
-- **Requested?** — "Who requested this content in Seerr?" Pick the housemate
-  who put it on the request list. Rare: dealt on about one deal in eight.
-- **Also requested?** — "What else has this person requested in Seerr?" The
-  choices are titles from that person's request list; the fact is what they
-  asked for, not who they are. Rare: about one deal in eight.
-- **How many watched?** — "How many people watched this title?" The choices
-  are four fixed buckets (0, 1, 2, 3+); pick the bucket the real count falls
-  in. Rare: about one deal in eight.
+- **Watched** — "Who watched this title?"
+- **Didn't Watch** — "Who has NOT watched this title?"
+- **Which title?** — "Which of these titles has this person watched?"
+- **Matchup** — "Which of these two titles did more people watch?" (sometimes
+  fewer; one guess, and a wrong first pick is the answer)
+- **Requested?** — "Who requested this content in Seerr?"
+- **Also requested?** — "What else has this person requested in Seerr?"
+- **How many watched?** — "How many people watched this title?" (four fixed
+  buckets: 0, 1, 2, 3+)
 
-Everyday types rotate through the round; the rare three wait for the
-one-in-eight gate. Hints are per type — 50/50 trims wrong answers, the
-fingerprint shows one thing the person also watched — and each hint costs
-points.
+The last three show up less often — about one deal in eight.
 
 ## How a round works
 
@@ -172,7 +159,7 @@ the admin screen stays closed to everyone — by design, but annoying enough
 that the env hatch is the documented first-boot path.
 
 On single-source installs (Tautulli only, no Seerr configured) there is no
-Seerr roster to vet housemates, so an unknown Plex login is parked for
+Seerr roster to vet users, so an unknown Plex login is parked for
 approval rather than rejected: an admin approves the new account from the
 admin screen and the game opens to it.
 
