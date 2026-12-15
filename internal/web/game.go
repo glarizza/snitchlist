@@ -187,7 +187,15 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 		v.Prompt = "What else has " + name + " requested?"
 	case game.QWatchCount:
 		v.Kind = "titles"
-		v.Prompt = "How many people watched this?"
+		// The question is about a title: name it (playtest 20261214:
+		// "How many people watched this?" had no referent).
+		var title string
+		_ = a.DB.QueryRowContext(r.Context(),
+			`SELECT COALESCE(title,'') FROM media WHERE id = ?`, q.MediaID).Scan(&title)
+		if title == "" {
+			title = "this"
+		}
+		v.Prompt = "How many people watched " + title + "?"
 	case game.QWhichWatched:
 		v.Kind = "titles"
 		var name string

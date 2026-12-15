@@ -1389,7 +1389,8 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 	// multi-title answer set still shows the art of what the player
 	// actually chose; a wrong guess on a multi-title set names them all
 	// and stays text-only — no single poster exists to fake.
-	if !mediaID.Valid && len(names) == 1 && qt == QWhichWatched {
+	if !mediaID.Valid && len(names) == 1 &&
+		(qt == QWhichWatched || qt == QWhatRequested) {
 		var title, poster, mtype string
 		var year int
 		if err := g.DB.QueryRowContext(ctx, `
@@ -1742,7 +1743,7 @@ func (g *Game) buildWatchCountFor(ctx context.Context, playerID, roundID, mainMe
 			answer = append(answer, id)
 		}
 	}
-	q, err := g.insertQuestion(ctx, playerID, QWatchCount, 0, 0, opts, answer, roundID)
+	q, err := g.insertQuestion(ctx, playerID, QWatchCount, mainMediaID, 0, opts, answer, roundID)
 	if err != nil {
 		return Question{}, err
 	}

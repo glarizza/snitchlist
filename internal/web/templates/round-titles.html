@@ -1,4 +1,20 @@
 <div id="game" class="card">
+  {{if .HasMedia}}
+    {{if .PosterPath}}
+      <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">
+    {{else}}
+      <div class="titlecard">{{.Title}}</div>
+    {{end}}
+    <p class="meta">
+      <span class="badge">{{if eq .MediaType "tv"}}TV{{else}}Movie{{end}}</span>
+      {{if .Year}} · {{.Year}}{{end}}
+    </p>
+    <h2>{{.Title}}</h2>
+    <p><button class="hint about-btn" hx-post="/round/{{.RoundID}}/about" hx-target="#about"
+       hx-swap="innerHTML" hx-indicator="#about-spin">ℹ️ What is this?
+       <span id="about-spin" class="htmx-indicator spinner">⏳</span></button></p>
+    <div id="about"></div>
+  {{end}}
   <p class="question-chip"><span class="chip chip-{{.Type}}">{{.TypeLabel}}</span></p>
   <p style="color:#7ee787;font-weight:700;font-size:1.05rem;margin:0.6rem 0;">✅ {{.Prompt}}</p>
   {{template "media-legend" .}}

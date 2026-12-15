@@ -2069,3 +2069,27 @@ func TestRecapIncludesHeadToHead(t *testing.T) {
 	}
 	t.Fatal("no seed in 1..30 ever dealt a head_to_head; test world is wrong")
 }
+
+// The count question records which title it is about: the prompt and the
+// reveal both need the subject (playtest 20261214).
+func TestWatchCountKeepsItsSubject(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 6, 30)
+	ctx := context.Background()
+	g := newGame(t, db)
+	mid, err := g.pickCountMedia(ctx, 1)
+	if err != nil || mid == 0 {
+		t.Fatal("no count media in test world")
+	}
+	q, err := g.buildWatchCountFor(ctx, 1, 0, mid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bq, err := g.loadQuestion(ctx, q.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bq.MediaID != mid {
+		t.Errorf("count question subject = %d, want %d", bq.MediaID, mid)
+	}
+}
