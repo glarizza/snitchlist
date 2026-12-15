@@ -1594,7 +1594,9 @@ func (g *Game) buildWhatRequestedFor(ctx context.Context, roundID, playerID, anc
 	answer := pick[0]
 	decoys := g.pickFrom(ctx, pool, g.optionsFor(QWhatRequested)-1, map[int]bool{answer: true})
 	opts := append([]int{answer}, decoys...)
-	return g.insertQuestion(ctx, playerID, QWhatRequested, 0, 0, opts, []int{answer}, roundID)
+	// The anchor rides on the question: the prompt names them (playtest
+	// 20261214: "What else has requested?" had an empty name slot).
+	return g.insertQuestion(ctx, playerID, QWhatRequested, 0, anchorUser, opts, []int{answer}, roundID)
 }
 
 func (g *Game) buildHeadToHead(ctx context.Context, playerID, roundID int) (Question, error) {

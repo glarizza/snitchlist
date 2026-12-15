@@ -2093,3 +2093,32 @@ func TestWatchCountKeepsItsSubject(t *testing.T) {
 		t.Errorf("count question subject = %d, want %d", bq.MediaID, mid)
 	}
 }
+
+// The what-requested question records its anchor: the prompt names them
+// (playtest 20261214: "What else has requested?" with an empty slot).
+func TestWhatRequestedRecordsItsAnchor(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 6, 30)
+	for m := 1; m <= 6; m++ {
+		seedRequestPair(t, db, 900+m, m, 2, 1)
+	}
+	ctx := context.Background()
+	g := newGame(t, db)
+	roundID, ok, err := g.openRoundID(ctx, 1)
+	if err != nil || !ok {
+		if _, err := g.StartRound(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		roundID, ok, err = g.openRoundID(ctx, 1)
+		if err != nil || !ok {
+			t.Fatal("no open round")
+		}
+	}
+	q, err := g.buildQuestion(ctx, QWhatRequested, 1, roundID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.UserID == 0 {
+		t.Errorf("what-requested question carries no anchor: %+v", q)
+	}
+}

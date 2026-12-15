@@ -56,7 +56,7 @@ func Tips() []Tip {
 		{
 			ID:        "chips", // internal key; player-facing copy says "question types"
 			MinRounds: 1,
-			Text:      "Question types, decoded: Watched = they watched it, Didn't Watch = they haven't, Which title? = which title they watched, Matchup = which of the two people more watched, and the rare three: Requested? = who put it on the request list, Also requested? = what else they requested, How many watched? = how many people watched it.",
+			Text:      "Question types, decoded: Watched = they watched it, Didn't Watch = they haven't, Which title? = which title they watched, Matchup = which of the two titles more people watched, and the rare three: Requested? = who requested it in Seerr, Also requested? = what else they requested in Seerr, How many watched? = how many people watched it.",
 		},
 	}
 }

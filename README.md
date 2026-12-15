@@ -7,8 +7,8 @@ A self-hosted party game that turns your media server watch and request history 
 
 SnitchList syncs with your Plex stack — [Tautulli](https://tautulli.com) for
 watch history and [Seerr](https://docs.seerr.dev/) for requests — then deals
-short rounds of quick questions ("Who watched this?", "Who didn't watch it?",
-"Which of these did they watch?"), each followed by a bonus question. Every
+short rounds of quick questions. One concept — **questions** — in seven
+types; the rare three wait their turn on roughly a one-in-eight deal. Every
 round ends in a recap: round and all-time accuracy counts, your toughest
 question type, a "who are you most like?" peer comparison, and a house fact.
 Between rounds
@@ -18,20 +18,35 @@ Your data never leaves your network. All integration is read-only.
 
 ## A look around
 
-Here's a few screenshots showing the app integrated with your watch/request
-history. Rounds deal one question at a time; a correct guess immediately offers
-a bonus drawn from the same watch facts.
+| | | |
+|---|---|---|
+| ![](docs/screenshots/landing.png) | ![](docs/screenshots/watched.png) | ![](docs/screenshots/reveal-correct.png) |
+| ![](docs/screenshots/which-title.png) | ![](docs/screenshots/which-title-reveal.png) | ![](docs/screenshots/wrong-guess.png) |
+| ![](docs/screenshots/matchup.png) | ![](docs/screenshots/matchup-details.png) | ![](docs/screenshots/matchup-reveal.png) |
 
-| | |
-|---|---|
-| ![](docs/screenshots/letsplay.png) | ![](docs/screenshots/leaderboard.png) |
-| ![](docs/screenshots/reveal-bonus.png) | ![](docs/screenshots/bonus-other-title.png) |
-| ![](docs/screenshots/settings.png) | ![](docs/screenshots/admin.png) |
+## Question types
+
+Seven questions, one concept: each card shows one question and its answer
+choices.
+
+- **Watched** — "Who watched this title?"
+- **Didn't Watch** — "Who has NOT watched this title?"
+- **Which title?** — "Which of these titles has this person watched?"
+- **Matchup** — "Which of these two titles did more people watch?" (sometimes
+  fewer; one guess, and a wrong first pick is the answer)
+- **Requested?** — "Who requested this content in Seerr?"
+- **Also requested?** — "What else has this person requested in Seerr?"
+- **How many watched?** — "How many people watched this title?" (four fixed
+  buckets: 0, 1, 2, 3+)
+
+The last three show up less often — about one deal in eight.
 
 ## How a round works
 
-- A round is a handful of questions (default 5, configurable), each followed
-  by a bonus.
+- A round is a handful of questions (default 5, `ROUND_QUESTIONS`). Everyday
+  types rotate; the rare three deal on the one-in-eight gate.
+- A wrong guess earns exactly one retry at the default settings
+  (`GUESSES_PER_ROUND=2`); a correct retry scores half.
 - Points shrink with each wrong guess and each hint; streaks of first-try
   answers build a best-streak stat.
 - The recap shows big all-time counts first (questions asked, correct,
@@ -50,7 +65,7 @@ history — the game's question source) and Seerr (requests) instances.
 
 ```sh
 cp .env.example .env        # fill in SEERR_API_KEY / TAUTULLI_API_KEY
-echo "SNITCHLIST_VERSION=v0.13.0" >> .env   # pick a release tag
+echo "SNITCHLIST_VERSION=v0.19.0" >> .env   # pick a release tag
 docker compose -f compose.release.yaml up -d
 ```
 
@@ -76,14 +91,25 @@ The important ones:
 | --- | --- | --- |
 | `SEERR_URL` / `SEERR_API_KEY` | — | Request manager (Seerr) endpoint and API key |
 | `TAUTULLI_URL` / `TAUTULLI_API_KEY` | blank = disabled | Watch history source; the game's facts come from here |
+| `APP_URL` | — | Public URL of the instance |
 | `LISTEN_ADDR` | `:8080` | Listen address |
+| `DATA_DIR` | deployment choice | Where the SQLite database lives (the container uses `/data`) |
+| `TZ` | — | Timezone for timestamps |
+| `LOG_LEVEL` | `info` | Log verbosity |
 | `SYNC_INTERVAL` | `15m` | Seerr + watch sync cadence |
-| `ROUND_OPTIONS` | `6` | Options per question (min 4) |
-| `GUESSES_PER_ROUND` | `2` | Guesses before reveal (min 1) |
-| `ROUND_QUESTIONS` | `5` | Main questions per round (3..30) |
+| `DATA_START_DATE` | all history | Optional sync cutoff, `YYYY-MM-DD` |
+| `OPTED_OUT_CAN_PLAY` | `0` | Let opted-out users play while their facts stay hidden |
+| `MIN_DECOYS` | `1` | Minimum decoys per question |
+| `ROUND_OPTIONS` | `6` | Options per question (min 4). Exceptions: Matchup is always 2; How many watched? always its four buckets |
+| `GUESSES_PER_ROUND` | `2` | Attempts before the reveal (min 1): a wrong guess earns one retry by default. Matchup is always 1 |
+| `ROUND_QUESTIONS` | `5` | Questions per round before the recap (3..30) |
 | `REQUIRE_ADMIN_APPROVAL` | `0` | Park newly-synced users until an admin approves |
 | `TRUST_PROXY_HEADERS` | `0` | Trust `CF-Connecting-IP` for rate limits (Cloudflare tunnel) |
+| `ADMIN_PLEX_USERNAMES` / `ADMIN_PLEX_IDS` | — | Bootstrap game admins; see Admin |
 | `SNITCHLIST_VERSION` | — | Image tag for `compose.release.yaml` (compose-only, not app config) |
+
+`CLOUDFLARE_TUNNEL_TOKEN` is a compose-level concern (the tunnel container),
+not app config.
 
 ## Privacy
 
@@ -91,7 +117,7 @@ The important ones:
   read-only Tautulli/Seerr/Plex calls that sync needs.
 - Per-user opt-out removes that user's facts, rounds, and stats; Settings
   offers export and delete-my-data.
-- Watch facts are stored at the minimum grain the game needs (title/season
+- Watch facts are stored at the minimum level of detail the game needs (title/season
   level with first/last watched timestamps) — a stolen database yields game
   answers, not a diary.
 - Admins can reset question history (for fresh playtests) without losing
@@ -128,7 +154,7 @@ the admin screen stays closed to everyone — by design, but annoying enough
 that the env hatch is the documented first-boot path.
 
 On single-source installs (Tautulli only, no Seerr configured) there is no
-Seerr roster to vet housemates, so an unknown Plex login is parked for
+Seerr roster to vet users, so an unknown Plex login is parked for
 approval rather than rejected: an admin approves the new account from the
 admin screen and the game opens to it.
 
@@ -158,8 +184,10 @@ guardrails before touching anything:
   message carries the same, so the release always names its presser
 
 A `dry_run` input exercises every guardrail without pushing a tag, which is
-how the button itself gets tested. Pressing for real tags `main` and hands off
-to the tag-triggered release above.
+how the button itself gets tested. Pressing for real tags `main` and calls the
+release pipeline directly: a tag pushed with the workflow's own token can never
+trigger another workflow (GitHub anti-recursion), so the chain is an explicit
+reusable-workflow call. The tag-push trigger remains for manual compatibility.
 
 ## License
 
