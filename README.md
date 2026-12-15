@@ -18,16 +18,11 @@ Your data never leaves your network. All integration is read-only.
 
 ## A look around
 
-Here's a few screenshots showing the app integrated with your watch/request
-history. Rounds deal one question at a time; each card wears its
-question-type chip, and reveals carry the correct title's artwork whenever a
-single title is the answer.
-
-| | |
-|---|---|
-| ![](docs/screenshots/letsplay.png) | ![](docs/screenshots/leaderboard.png) |
-| ![](docs/screenshots/reveal-bonus.png) | ![](docs/screenshots/bonus-other-title.png) |
-| ![](docs/screenshots/settings.png) | ![](docs/screenshots/admin.png) |
+| | | |
+|---|---|---|
+| ![](docs/screenshots/landing.png) | ![](docs/screenshots/watched.png) | ![](docs/screenshots/reveal-correct.png) |
+| ![](docs/screenshots/which-title.png) | ![](docs/screenshots/which-title-reveal.png) | ![](docs/screenshots/wrong-guess.png) |
+| ![](docs/screenshots/matchup.png) | ![](docs/screenshots/matchup-details.png) | ![](docs/screenshots/matchup-reveal.png) |
 
 ## Question types
 
