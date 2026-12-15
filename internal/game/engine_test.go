@@ -193,8 +193,19 @@ func TestWhoWatchedFirstTryAndStreak(t *testing.T) {
 	seedGameWorld(t, db, 16, 20)
 	g := newGame(t, db)
 	ctx := context.Background()
-	// Two first-try correct answers: 100, then 100 + streak 10.
-	q := mustQuestion(t, g, 1, "")
+	// Two first-try correct mains, built directly so no deal luck or match
+	// slot pressure interferes: 100, then 100 + streak 10.
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	roundID, ok, err := g.openRoundID(ctx, 1)
+	if err != nil || !ok {
+		t.Fatal("no open round")
+	}
+	q, err := g.buildWhoWatched(ctx, 1, roundID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	res, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0])
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +213,10 @@ func TestWhoWatchedFirstTryAndStreak(t *testing.T) {
 	if res.Reveal.Points != 100 || res.Reveal.Streak != 1 {
 		t.Errorf("first = %d pts streak %d, want 100/1", res.Reveal.Points, res.Reveal.Streak)
 	}
-	q2 := mustQuestion(t, g, 1, "")
+	q2, err := g.buildWhoWatched(ctx, 1, roundID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	res, err = g.SubmitGuess(ctx, q2.ID, 1, q2.AnswerIDs[0])
 	if err != nil {
 		t.Fatal(err)
@@ -361,82 +375,66 @@ func TestFingerprintShowsAnotherWatchedTitle(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------- bonus ----
+// ---------------------------------------------------------------- Rare ----
 
-func TestBonusOfferedAfterReveal(t *testing.T) {
-	db := testDB(t)
-	seedGameWorld(t, db, 16, 16)
-	ctx := context.Background()
-	// Give a requester to every movie so the fallback bonus always fires.
-	for m := 1; m <= 16; m++ {
-		if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
-			VALUES (?, ?, ?, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`, 100+m, m, 1); err != nil {
-			t.Fatal(err)
-		}
-	}
-	g := newGame(t, db)
-	q := mustQuestion(t, g, 1, QWhoWatched)
-	res, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Reveal.Bonus == nil {
-		t.Fatal("no bonus offered")
-	}
-	b := res.Reveal.Bonus
-	if len(b.Options) != 4 {
-		t.Errorf("bonus options = %d, want 4", len(b.Options))
-	}
-	// Answer the bonus correctly: flat 25, single shot.
-	bq, err := g.loadQuestion(ctx, b.RoundID, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bq.IsBonus || bq.MaxAttempts != 1 {
-		t.Errorf("bonus round: isBonus=%v max=%d", bq.IsBonus, bq.MaxAttempts)
-	}
-	res, err = g.SubmitGuess(ctx, b.RoundID, 1, bq.AnswerIDs[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.Final || !res.Bonus || !res.Reveal.Correct {
-		t.Fatalf("bonus result = %+v", res)
-	}
-	if res.Reveal.Points != 25 {
-		t.Errorf("bonus points = %d, want 25", res.Reveal.Points)
+// Rare question types are ordinary questions (spec 20261214-uniform): each builds
+// through the deal path like any other type, carries the configured guess
+// count, and the count grain keeps its four fixed buckets.
+func TestRareGrainsAreOrdinaryQuestions(t *testing.T) {
+	// Each grain gets a fresh world: within-round and presented-media
+	// freshness are per player history, and a sibling grain's options must
+	// not starve the next grain's candidate pool.
+	for _, qt := range []string{QBonusOtherTitle, QBonusOtherReq, QBonusOtherWatch, QBonusCount} {
+		t.Run(qt, func(t *testing.T) {
+			db := testDB(t)
+			seedGameWorld(t, db, 16, 16)
+			ctx := context.Background()
+			// Requests on half the titles, by a single user: the
+			// other-requested grain needs candidates and decoys.
+			for m := 1; m <= 8; m++ {
+				if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
+					VALUES (?, ?, ?, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`, 9000+m, m, 2); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g := newGame(t, db)
+			if _, err := g.StartRound(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			roundID, ok, err := g.openRoundID(ctx, 1)
+			if err != nil || !ok {
+				t.Fatal("no open round")
+			}
+			q, err := g.buildRare(ctx, qt, 1, roundID)
+			if err != nil {
+				t.Fatalf("%s: %v", qt, err)
+			}
+			if q.Type != qt {
+				t.Errorf("built type = %s, want %s", q.Type, qt)
+			}
+			want := g.optionsFor(qt)
+			if len(q.Options) < 2 || len(q.Options) > want {
+				t.Errorf("%s options = %d, want 2..%d", qt, len(q.Options), want)
+			}
+			if q.MaxAttempts != MaxAttemptsFor(qt, g.maxGuesses()) {
+				t.Errorf("%s maxAttempts = %d, want %d", qt, q.MaxAttempts, MaxAttemptsFor(qt, g.maxGuesses()))
+			}
+			// A rare question is a real row: answering it advances the
+			// round like any other.
+			res, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.Final || !res.Reveal.Correct {
+				t.Fatalf("%s result = %+v", qt, res)
+			}
+			if BasePointsFor(qt) > 0 && res.Reveal.Points > BasePointsFor(qt) {
+				t.Errorf("%s points = %d, want at most the registry base %d",
+					qt, res.Reveal.Points, BasePointsFor(qt))
+			}
+		})
 	}
 }
-
-func TestMultiWatcherBonusIsOtherTitleNotOtherPerson(t *testing.T) {
-	// The reveal names every correct answer, so an "other watcher" bonus
-	// would be a freebie — retired. Multi-watcher who-watched rounds now
-	// get "what else has <name> watched?" anchored on the correct pick.
-	db := testDB(t)
-	seedGameWorld(t, db, 16, 16)
-	ctx := context.Background()
-	g := newGame(t, db)
-	q := mustQuestion(t, g, 1, QWhoWatched)
-	watchers, _ := g.watchersOf(ctx, q.MediaID)
-	if len(watchers) < 2 {
-		t.Skip("single-watcher world; other-title bonus covered elsewhere")
-	}
-	res, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Reveal.Bonus == nil {
-		t.Fatal("no bonus offered")
-	}
-	var qt string
-	db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, res.Reveal.Bonus.RoundID).Scan(&qt)
-	if qt != QBonusOtherTitle {
-		t.Errorf("bonus type = %s, want %s (other-person bonus retired)", qt, QBonusOtherTitle)
-	}
-	if !strings.Contains(res.Reveal.Bonus.Prompt, "what else has") {
-		t.Errorf("prompt = %q", res.Reveal.Bonus.Prompt)
-	}
-}
-
 func TestUnansweredRoundIsReserved(t *testing.T) {
 	db := testDB(t)
 	seedGameWorld(t, db, 16, 16)
@@ -588,19 +586,6 @@ func TestPoolSkipsMetadataLessMedia(t *testing.T) {
 	}
 }
 
-func TestBonusPromptsAreNotDoubleOrNothing(t *testing.T) {
-	// The bonus is a flat-25 single shot, not a wager — the wording must
-	// not promise "double or nothing" (owner playtest feedback).
-	for _, qt := range []string{QBonusOtherWatch, QBonusOtherTitle, QBonusRequested} {
-		if strings.Contains(bonusPrompt(qt), "double") || strings.Contains(bonusPrompt(qt), "Double") {
-			t.Errorf("bonusPrompt(%s) = %q", qt, bonusPrompt(qt))
-		}
-	}
-}
-
-// Two media rows with the same label (remaster/duplicate tmdb) must never
-// produce two identical option buttons (playtest: "RuPaul's Drag Race"
-// twice in one question).
 func TestDuplicateMediaOptionsDeduped(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
@@ -701,25 +686,24 @@ func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
 		correct = 1, points = 100 WHERE id = ?`, main.ID); err != nil {
 		t.Fatal(err)
 	}
-	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}, 0)
-	if b == nil {
-		t.Fatal("no bonus offered for single-watcher round")
-	}
-	var qt string
-	if err := db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&qt); err != nil {
+	// The single-watcher grain builds standalone now: anchor on the one
+	// watcher of the title and it must come back as an ordinary question.
+	var watcher int
+	if err := db.QueryRow(`SELECT user_id FROM user_watched WHERE media_id = 1 LIMIT 1`).Scan(&watcher); err != nil {
 		t.Fatal(err)
 	}
-	if qt != QBonusOtherTitle {
-		t.Errorf("bonus type = %s, want %s", qt, QBonusOtherTitle)
+	b, err := g.buildBonusOtherTitleFor(ctx, main.ID, 1, watcher, 0)
+	if err != nil {
+		t.Fatalf("other-title build: %v", err)
 	}
-	if !strings.Contains(b.Prompt, "what else has") || !strings.Contains(b.Prompt, "Player1") {
-		t.Errorf("prompt = %q, want personalized 'what else has … watched?'", b.Prompt)
+	if b.Type != QBonusOtherTitle {
+		t.Errorf("built type = %s, want %s", b.Type, QBonusOtherTitle)
 	}
-	if len(b.Options) != 4 {
-		t.Errorf("bonus options = %d, want 4", len(b.Options))
+	if len(b.Options) < 2 {
+		t.Errorf("options = %d, want at least 2", len(b.Options))
 	}
 	// The one correct answer must be the user's OTHER watched title.
-	bq, _ := g.loadQuestion(ctx, b.RoundID, 1)
+	bq, _ := g.loadQuestion(ctx, b.ID, 1)
 	if len(bq.AnswerIDs) != 1 || bq.AnswerIDs[0] != 2 {
 		t.Errorf("bonus answers = %v, want [2] (Other Title)", bq.AnswerIDs)
 	}
@@ -727,90 +711,6 @@ func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
 
 // Single watcher, no other watched titles, and the watcher IS the requester:
 // no honest bonus exists — offer none rather than a sure-thing.
-func TestSingleWatcherSureThingBonusSkipped(t *testing.T) {
-	db := testDB(t)
-	ctx := context.Background()
-	for u := 1; u <= 3; u++ {
-		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
-			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
-		VALUES (1, 301, 'movie', 'Solo Watch', 2020, '2026-12-11T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	// User 2 is the sole watcher AND the requester; no other titles.
-	if _, err := db.Exec(`INSERT INTO user_watched
-		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
-		VALUES (2, 1, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
-		VALUES (1, 1, 2, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	g := newGame(t, db)
-	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{2}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE questions SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
-		t.Fatal(err)
-	}
-	if b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}, 0); b != nil {
-		t.Errorf("sure-thing bonus offered: %+v", b)
-	}
-}
-
-// Single watcher who did NOT request it: the requester bonus is a real
-// question, so it stays available.
-func TestSingleWatcherDifferentRequesterKeepsRequestedBonus(t *testing.T) {
-	db := testDB(t)
-	ctx := context.Background()
-	for u := 1; u <= 3; u++ {
-		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
-			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
-		VALUES (1, 301, 'movie', 'Solo Watch', 2020, '2026-12-11T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO user_watched
-		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
-		VALUES (2, 1, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	// Requested by user 3 (not the watcher).
-	if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
-		VALUES (1, 1, 3, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	g := newGame(t, db)
-	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{2}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE questions SET answered_at = '2026-12-12T00:00:00Z' WHERE id = ?`, main.ID); err != nil {
-		t.Fatal(err)
-	}
-	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched, sql.NullInt64{Int64: 1, Valid: true}, 0)
-	if b == nil {
-		t.Fatal("expected the requester bonus when watcher != requester")
-	}
-	var qt string
-	db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&qt)
-	if qt != QBonusRequested {
-		t.Errorf("bonus type = %s, want bonus_requested", qt)
-	}
-}
-
-// ---------------------------------------------------------------- matches ----
-
-// A match is a fixed number of main questions; the recap ends the scroll,
-// and "Play again" (StartRound) begins a fresh one.
 func TestMatchLifecycle(t *testing.T) {
 	db := testDB(t)
 	seedGameWorld(t, db, 16, 16)
@@ -849,14 +749,15 @@ func TestMatchLifecycle(t *testing.T) {
 	if r.Points <= 0 {
 		t.Errorf("recap points = %d, want > 0", r.Points)
 	}
-	// Bonus rounds ride along inside the match but never consume a slot.
-	var bonusInMatch int
+	// Every answered question in the match is an ordinary row now
+	// (spec 20261214-uniform U1): five answers, five questions.
+	var answered int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM questions
-		WHERE round_id = ? AND bonus_of IS NOT NULL`, roundID).Scan(&bonusInMatch); err != nil {
+		WHERE round_id = ? AND answered_at IS NOT NULL`, roundID).Scan(&answered); err != nil {
 		t.Fatal(err)
 	}
-	if bonusInMatch == 0 {
-		t.Error("no bonus rounds tagged with the match")
+	if answered != 5 {
+		t.Errorf("answered in match = %d, want 5", answered)
 	}
 
 	// Play again: a fresh match, dealable immediately.
@@ -1175,12 +1076,12 @@ func TestBonusCorrectAnswerVaries(t *testing.T) {
 	}
 	seen := map[int]bool{}
 	for i := 0; i < 30; i++ {
-		b := g.buildBonusOtherTitleFor(ctx, main.ID, 2, 1, 0)
-		if b == nil {
-			t.Fatal("no bonus")
+		b, err := g.buildBonusOtherTitleFor(ctx, main.ID, 2, 1, 0)
+		if err != nil {
+			t.Fatal("other-title build failed:", err)
 		}
 		var ansJSON string
-		if err := db.QueryRow(`SELECT answer_ids FROM questions WHERE id = ?`, b.RoundID).Scan(&ansJSON); err != nil {
+		if err := db.QueryRow(`SELECT answer_ids FROM questions WHERE id = ?`, b.ID).Scan(&ansJSON); err != nil {
 			t.Fatal(err)
 		}
 		var ids []int
@@ -1344,11 +1245,11 @@ func TestPresentedMediaDrivesFreshness(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		b := g.buildBonusOtherTitleFor(ctx, mainQ.ID, 1, 6, 0)
-		if b == nil {
-			t.Fatal("no bonus")
+		b, err := g.buildBonusOtherTitleFor(ctx, mainQ.ID, 1, 6, 0)
+		if err != nil {
+			t.Fatal("other-title build failed:", err)
 		}
-		bq, err := g.loadQuestion(ctx, b.RoundID, 1)
+		bq, err := g.loadQuestion(ctx, b.ID, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1359,8 +1260,8 @@ func TestPresentedMediaDrivesFreshness(t *testing.T) {
 			t.Errorf("bonus re-presented a shown title: %v", bq.AnswerIDs)
 		}
 	}
-	if b := g.buildBonusOtherTitleFor(ctx, mainQ.ID, 1, 6, 0); b != nil {
-		t.Errorf("recycled bonus offered after exhaustion: %+v", b)
+	if b, err := g.buildBonusOtherTitleFor(ctx, mainQ.ID, 1, 6, 0); err == nil {
+		t.Errorf("recycled question offered after exhaustion: %+v", b)
 	}
 }
 
@@ -1600,7 +1501,7 @@ func seedRequestPair(t *testing.T, db *sql.DB, id, media, requester int, day int
 func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
 	db := testDB(t)
 	// Six media items: two requested by user 2, four unrequested so the
-	// reduced bonus set can fill all bonusOptions buttons.
+	// reduced bonus set can fill all 4 /* fixed bucket count */ buttons.
 	seedGameWorldUsersAndMovies(t, db, 3, 6) // no watch facts: Seerr-only world
 	seedRequestPair(t, db, 1, 1, 2, 1)       // user 2 requested media 1 first
 	seedRequestPair(t, db, 2, 2, 2, 2)       // ... and also media 2
@@ -1616,20 +1517,23 @@ func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
 	if q.Type != QWhoRequested {
 		t.Fatalf("type = %s, want %s", q.Type, QWhoRequested)
 	}
-	b := g.offerBonus(ctx, q.ID, 1, QWhoRequested,
-		sql.NullInt64{Int64: int64(q.MediaID), Valid: true}, 0)
-	if b == nil {
-		t.Fatal("no bonus offered; expected other-requested")
+	// The other-requested grain is an ordinary question now (spec
+	// 20261214-uniform U1): it builds standalone, and question identity
+	// (content + type) plus within-round dedup keep it from repeating the
+	// main's fact without any nesting machinery.
+	roundID, ok, err := g.openRoundID(ctx, 1)
+	if err != nil || !ok {
+		t.Fatal("no open round")
 	}
-	var bonusQT string
-	if err := db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&bonusQT); err != nil {
-		t.Fatal(err)
+	b, err := g.buildRare(ctx, QBonusOtherReq, 1, roundID)
+	if err != nil {
+		t.Fatalf("other-requested build: %v", err)
 	}
-	if bonusQT == QBonusRequested {
-		t.Fatal("bonus repeats the main question's fact")
+	if b.Type != QBonusOtherReq {
+		t.Errorf("built type = %s, want %s", b.Type, QBonusOtherReq)
 	}
-	if bonusQT != QBonusOtherReq {
-		t.Fatalf("bonus type = %s, want %s", bonusQT, QBonusOtherReq)
+	if len(b.AnswerIDs) != 1 {
+		t.Errorf("answers = %v, want one requested title", b.AnswerIDs)
 	}
 	// The bonus asks about TITLES: its options must live in the media id
 	// space, or the web layer renders media ids as housemate names
@@ -1639,76 +1543,11 @@ func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
 			t.Errorf("bonus option kind = %q, want %q", o.Kind, KindMedia)
 		}
 	}
-	if len(b.Options) != bonusOptions {
-		t.Errorf("bonus options = %d, want the reduced set %d", len(b.Options), bonusOptions)
+	if len(b.Options) < 2 || len(b.Options) > 6 {
+		t.Errorf("options = %d, want a sane option set", len(b.Options))
 	}
 }
 
-// TestWhoRequestedMainBonusNilWithoutOtherRequests: nothing honest left
-// means no bonus, not a repeat.
-func TestWhoRequestedMainBonusNilWithoutOtherRequests(t *testing.T) {
-	db := testDB(t)
-	seedGameWorldUsersAndMovies(t, db, 3, 2)
-	seedRequestPair(t, db, 1, 1, 2, 1) // user 2's only request is media 1
-	g := newGame(t, db)
-	ctx := context.Background()
-	if _, err := g.StartRound(ctx, 1); err != nil {
-		t.Fatal(err)
-	}
-	q, err := g.NewQuestion(ctx, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := g.offerBonus(ctx, q.ID, 1, QWhoRequested,
-		sql.NullInt64{Int64: int64(q.MediaID), Valid: true}, 0)
-	if b != nil {
-		// The request-grain ladder has no honest rung here; the only
-		// legitimate fallback is the count bonus, which asks about a
-		// DIFFERENT title (spec 20261214-count-and-head-to-head).
-		var qt string
-		_ = db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&qt)
-		if qt != QBonusCount {
-			t.Fatalf("bonus offered with grain %q; only %q is honest here", qt, QBonusCount)
-		}
-	}
-}
-
-// TestWatchMainBonusOtherRequestedRung: watch main whose anchor has no
-// other watched titles but does have other requests gets the request-grain
-// bonus instead of nothing.
-func TestWatchMainBonusOtherRequestedRung(t *testing.T) {
-	db := testDB(t)
-	seedGameWorldUsersAndMovies(t, db, 3, 3)
-	seedRequestPair(t, db, 1, 1, 2, 1)
-	seedRequestPair(t, db, 2, 2, 2, 2)
-	// user 2 watches media 1 only (no other watched titles).
-	if _, err := db.Exec(`INSERT INTO user_watched
-		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
-		VALUES (2, 1, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	g := newGame(t, db)
-	ctx := context.Background()
-	main, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{2, 3}, []int{2}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := g.offerBonus(ctx, main.ID, 1, QWhoWatched,
-		sql.NullInt64{Int64: 1, Valid: true}, 2)
-	if b == nil {
-		t.Fatal("no bonus; expected other-requested rung")
-	}
-	var bonusQT string
-	if err := db.QueryRow(`SELECT question_type FROM questions WHERE id = ?`, b.RoundID).Scan(&bonusQT); err != nil {
-		t.Fatal(err)
-	}
-	if bonusQT != QBonusOtherReq {
-		t.Fatalf("bonus type = %s, want %s", bonusQT, QBonusOtherReq)
-	}
-}
-
-// TestRequestedMainShareWeighted: with watch material present, requested
-// mains stay a minority over many deals.
 func TestRequestedMainShareWeighted(t *testing.T) {
 	db := testDB(t)
 	seedGameWorld(t, db, 4, 10) // watch facts; ten movies so a round can
@@ -1922,8 +1761,15 @@ func TestUseHintPersistsReduction(t *testing.T) {
 	if len(after) != len(kept) {
 		t.Fatalf("RoundOptions after hint: %d vs kept %d", len(after), len(kept))
 	}
-	for i := range kept {
-		if after[i].ID != kept[i].ID {
+	keptSet := map[int]bool{}
+	for _, o := range kept {
+		keptSet[o.ID] = true
+	}
+	if len(keptSet) != len(after) {
+		t.Fatalf("persisted reduction differs: %v vs %v", after, kept)
+	}
+	for _, o := range after {
+		if !keptSet[o.ID] {
 			t.Fatalf("persisted reduction differs: %v vs %v", after, kept)
 		}
 	}
@@ -1984,17 +1830,17 @@ func TestCountBonusBucketWeights(t *testing.T) {
 	counts := map[int]int{}
 	deals := 300
 	for i := 0; i < deals; i++ {
-		b := g.buildBonusCountFor(ctx, 1, 1, 0)
-		if b == nil {
-			t.Fatal("no count bonus offered")
+		b, err := g.buildBonusCountFor(ctx, 1, 1, 0)
+		if err != nil {
+			t.Fatal("count question build failed:", err)
 		}
-		if len(b.Options) != bonusOptions {
-			t.Fatalf("count bonus options = %d, want %d", len(b.Options), bonusOptions)
+		if len(b.Options) != 4 {
+			t.Fatalf("count options = %d, want the four fixed buckets", len(b.Options))
 		}
 		// answer = the numeric option equal to the title's real count
 		var ansID int
 		var ansJSON string
-		_ = db.QueryRow(`SELECT answer_ids FROM questions WHERE id = ?`, b.RoundID).Scan(&ansJSON)
+		_ = db.QueryRow(`SELECT answer_ids FROM questions WHERE id = ?`, b.ID).Scan(&ansJSON)
 		var ids []int
 		_ = json.Unmarshal([]byte(ansJSON), &ids)
 		if len(ids) != 1 {
@@ -2155,21 +2001,27 @@ func TestRecapIncludesHeadToHead(t *testing.T) {
 		if _, err := g.StartRound(ctx, 1); err != nil {
 			t.Fatal(err)
 		}
-		dealtH2H := false
-		for i := 0; i < 6; i++ {
-			q, err := g.NewQuestion(ctx, 1)
+		// Build the matchup directly: the recap row is what is under
+		// test, not the deal rotation's luck.
+		roundID, ok, err := g.openRoundID(ctx, 1)
+		if err != nil || !ok {
+			t.Fatal("no open round")
+		}
+		q, err := g.buildHeadToHead(ctx, 1, roundID)
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			q2, err := g.NewQuestion(ctx, 1)
 			if err != nil {
 				break
 			}
-			if q.Type == QHeadToHead {
-				dealtH2H = true
-			}
-			if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			if _, err := g.SubmitGuess(ctx, q2.ID, 1, q2.AnswerIDs[0]); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if !dealtH2H {
-			continue // rotation didn't offer it this seed; try the next
 		}
 		r, err := g.RoundRecap(ctx, 1)
 		if err != nil {

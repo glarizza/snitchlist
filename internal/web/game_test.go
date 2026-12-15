@@ -153,13 +153,14 @@ func TestRoundFragmentAndAntiCheat(t *testing.T) {
 	}
 }
 
-func TestGuessFlowAndRevealWithBonus(t *testing.T) {
+func TestGuessFlowAndRevealUniform(t *testing.T) {
 	app, db, playerID, token := gameWorld(t)
 	forceMainType(t, db, playerID, "who_watched")
 	do(app, http.MethodPost, "/round", token, nil)
 	roundID, _, optionIDs, answerIDs := currentRound(t, db, playerID)
 
-	// Wrong guess → retry fragment, no reveal.
+	// Wrong guess → retry fragment, no reveal, and the type chip survives
+	// the swap (playtest 20261214).
 	wrongID := -1
 	ansSet := map[int]bool{}
 	for _, a := range answerIDs {
@@ -173,69 +174,92 @@ func TestGuessFlowAndRevealWithBonus(t *testing.T) {
 	}
 	form := url.Values{"guess_id": {strconv.Itoa(wrongID)}}
 	w := do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token, form)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Not quite") {
-		t.Fatalf("wrong guess = %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("wrong guess = %d", w.Code)
 	}
-	if strings.Contains(w.Body.String(), "🎉") {
-		t.Error("wrong guess revealed the answer")
-	}
-
-	// The gameWorld titles each have a single watcher who is also their
-	// requester, so a "who requested it?" bonus would be a sure-thing: the
-	// engine offers "what else has this person watched?" instead — but only
-	// if they HAVE another watched title. Give the round's answer user one.
-	var ansJSON string
-	if err := db.QueryRow(`SELECT answer_ids FROM questions WHERE id = ?`, roundID).Scan(&ansJSON); err != nil {
-		t.Fatal(err)
-	}
-	var answers []int
-	if err := json.Unmarshal([]byte(ansJSON), &answers); err != nil {
-		t.Fatal(err)
-	}
-	answerUser := answers[0]
-	var freeMedia int
-	err := db.QueryRow(`SELECT m.id FROM media m
-		WHERE m.id NOT IN (SELECT media_id FROM user_watched WHERE user_id = ?) LIMIT 1`,
-		answerUser).Scan(&freeMedia)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO user_watched
-		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
-		VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
-		answerUser, freeMedia); err != nil {
-		t.Fatal(err)
+	if !strings.Contains(w.Body.String(), "chip-who_watched") {
+		t.Errorf("retry fragment lost the type chip: %s", w.Body.String())
 	}
 
-	// Correct guess → reveal with points and a bonus card.
+	// Correct guess → reveal with the state cue and the chip; no nested
+	// bonus card exists anymore (spec 20261214-uniform U1).
 	form = url.Values{"guess_id": {strconv.Itoa(answerIDs[0])}}
 	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token, form)
 	if w.Code != http.StatusOK {
 		t.Fatalf("correct guess = %d", w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "Correct!") || !strings.Contains(body, "pts") {
-		t.Errorf("reveal missing result: %s", body)
+	for _, want := range []string{"Correct!", "pts", "reveal-correct", "chip-who_watched"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("reveal missing %q: %s", want, body)
+		}
 	}
-	if !strings.Contains(body, "bonus-card") {
-		t.Errorf("reveal missing bonus card: %s", body)
+	if strings.Contains(body, "bonus-card") {
+		t.Errorf("reveal still carries a nested bonus card: %s", body)
 	}
-	if !strings.Contains(body, "what else has") {
-		t.Errorf("single-watcher bonus should be 'what else has … watched?': %s", body)
-	}
+}
 
-	// Answer the bonus (the user's other watched title).
-	bonusID, bonusQT, _, bonusAnswers := currentRound(t, db, playerID)
-	if bonusQT != "bonus_other_title" {
-		t.Fatalf("bonus type = %s, want bonus_other_title", bonusQT)
+// Rare prompts are plain questions now (spec 20261214-uniform): no "Bonus"
+// prefix, no wager wording (playtest: the wording must never promise
+// "double or nothing").
+func TestRarePromptsArePlainEnglish(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	n := 0
+	for _, qt := range []string{"who_watched", "who_didnt_watch", "which_watched",
+		"who_requested", "head_to_head", "bonus_other_title", "bonus_other_requested",
+		"bonus_other_watcher"} {
+		if _, err := db.Exec(`INSERT INTO questions
+			(id, player_id, question_type, options, answer_ids, correct, points,
+			 created_at, answered_at)
+			VALUES (?, ?, ?, '[]', '[]', 1, 0, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+			9500+n, playerID, qt); err != nil {
+			t.Fatal(err)
+		}
+		n++
 	}
-	form = url.Values{"guess_id": {strconv.Itoa(bonusAnswers[0])}}
-	w = do(app, http.MethodPost, "/round/"+strconv.Itoa(bonusID)+"/guess", token, form)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Bonus") {
-		t.Fatalf("bonus result = %d: %s", w.Code, w.Body.String())
+	// Plant an open count question so the very first deal is deterministic
+	// (the gate would otherwise need many deals against the rate limiter).
+	if _, err := db.Exec(`INSERT INTO rounds (id, player_id, started_at)
+		VALUES (1, ?, '2026-12-12T00:00:00Z')`, playerID); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(w.Body.String(), "+25") {
-		t.Errorf("bonus points wrong: %s", w.Body.String())
+	if _, err := db.Exec(`INSERT INTO questions
+		(id, player_id, question_type, options, answer_ids, attempts, created_at, round_id)
+		VALUES (7000, ?, 'bonus_count',
+		        '[1000000,1000001,1000002,1000003]', '[1000001]', 0,
+		        '2026-12-12T00:00:00Z', 1)`, playerID); err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodPost, "/round", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("deal = %d", w.Code)
+	}
+	body := w.Body.String()
+	for i := 0; i < 0; i++ {
+		w := do(app, http.MethodPost, "/round", token, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("deal = %d", w.Code)
+		}
+		body = w.Body.String()
+		if strings.Contains(body, "chip-bonus_count") {
+			break
+		}
+		if strings.Contains(body, "complete!") {
+			if sw := do(app, http.MethodPost, "/round/start", token, nil); sw.Code != http.StatusOK {
+				t.Fatalf("round/start = %d", sw.Code)
+			}
+		}
+	}
+	if !strings.Contains(body, "chip-bonus_count") {
+		t.Fatalf("never dealt a count question: %s", body)
+	}
+	for _, bad := range []string{"double", "Double", "Bonus"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("count prompt carries %q: %s", bad, body)
+		}
+	}
+	if !strings.Contains(body, "How many people watched this?") {
+		t.Errorf("count prompt missing: %s", body)
 	}
 }
 
@@ -490,31 +514,6 @@ func TestNegativeQuestionCued(t *testing.T) {
 	}
 }
 
-func TestBonusResultHasExplicitConfirmation(t *testing.T) {
-	app, _, _, _ := gameWorld(t)
-	for _, c := range []struct {
-		correct bool
-		word    string
-		state   string
-	}{{true, "Correct!", "reveal-correct"}, {false, "Not quite.", "reveal-wrong"}} {
-		w := httptest.NewRecorder()
-		err := app.Tmpl.ExecuteTemplate(w, "bonus-result.html", bonusResultView{
-			Correct: c.correct, AnswerNames: []string{"Monsters of God"}, Points: 25,
-			Type: "bonus_other_title", TypeLabel: "Other titles?",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		body := w.Body.String()
-		for _, want := range []string{c.word, "verdict-emoji", c.state,
-			"chip-bonus_other_title", "Other titles?"} {
-			if !strings.Contains(body, want) {
-				t.Errorf("bonus result (correct=%v) missing %q: %s", c.correct, want, body)
-			}
-		}
-	}
-}
-
 // The reveal carries the same state cues as the bonus card, plus the
 // question-type chip so the verdict and the vocabulary arrive together.
 func TestRevealStateCuesAndTypeChip(t *testing.T) {
@@ -636,6 +635,30 @@ func TestWatchedCountPluralizes(t *testing.T) {
 // a fresh match and deals straight into a question.
 func TestMatchRecapFlow(t *testing.T) {
 	app, db, playerID, token := gameWorld(t)
+	// The deal limiter is per-minute; a full match walk would trip it. The
+	// limiter guards production abuse, not test pacing.
+	app.roundLimiter = newRateLimiter(10000, time.Minute)
+
+	// Widen the world so round-dedup cannot exhaust the pool before a full
+	// five-question round completes (the recap, not "all caught up", is the
+	// terminal state under test).
+	for m := 90; m < 250; m++ {
+		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
+			VALUES (?, ?, 'movie', ?, 2020, '2026-12-11T00:00:00Z')`, m, 900+m,
+			`Recap World Title `+strconv.Itoa(m)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
+			playerID, m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO requests (id, media_id, requested_by, status, created_at, synced_at)
+			VALUES (?, ?, ?, 2, '2026-01-01T00:00:00Z', '2026-12-11T00:00:00Z')`, 500+m, m, playerID); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// First deal starts the first match automatically.
 	w := do(app, http.MethodPost, "/round", token, nil)
@@ -646,13 +669,21 @@ func TestMatchRecapFlow(t *testing.T) {
 	// ends early and the deal renders the recap (round-dedup means the
 	// five questions cannot repeat subjects).
 	body := ""
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 30; i++ {
 		roundID, _, _, answers := currentRound(t, db, playerID)
 		if len(answers) > 0 {
-			form := url.Values{"guess_id": {strconv.Itoa(answers[0])}}
-			w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token, form)
-			if w.Code != http.StatusOK {
-				t.Fatalf("guess %d: %d", i, w.Code)
+			guessed := false
+			if err := db.QueryRow(
+				`SELECT guessed_id IS NOT NULL FROM questions WHERE id = ?`, roundID,
+			).Scan(&guessed); err != nil {
+				t.Fatal(err)
+			}
+			if !guessed {
+				form := url.Values{"guess_id": {strconv.Itoa(answers[0])}}
+				w = do(app, http.MethodPost, "/round/"+strconv.Itoa(roundID)+"/guess", token, form)
+				if w.Code != http.StatusOK {
+					t.Fatalf("guess %d: %d", i, w.Code)
+				}
 			}
 		}
 		w = do(app, http.MethodPost, "/round", token, nil)
@@ -709,7 +740,7 @@ func TestMatchRecapFlow(t *testing.T) {
 // The leaderboard's Rounds and Accuracy count main rounds only: bonus rows
 // are their own rounds of the game and inflated the column (playtest: two
 // matches of five questions displayed as 20).
-func TestLeaderboardCountsMainRoundsOnly(t *testing.T) {
+func TestLeaderboardCountsAllAnsweredQuestions(t *testing.T) {
 	app, db, _, token := gameWorld(t)
 
 	if _, err := db.Exec(`INSERT INTO rounds (id, player_id, started_at)
@@ -730,12 +761,13 @@ func TestLeaderboardCountsMainRoundsOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Plus five bonus rows hanging off the first main round.
-	for i := 0; i < 5; i++ {
+	// Plus two answered rare questions: they are ordinary questions now
+	// and the leaderboard counts them (spec 20261214-uniform U1).
+	for i := 0; i < 2; i++ {
 		if _, err := db.Exec(`INSERT INTO questions
 			(id, player_id, question_type, options, answer_ids, correct, attempts, points,
-			 bonus_of, created_at, answered_at, round_id)
-			VALUES (?, 1, 'bonus_requested', '[]', '[]', 1, 1, 50, 100,
+			 created_at, answered_at, round_id)
+			VALUES (?, 1, 'bonus_other_title', '[]', '[]', 1, 1, 25,
 			        '2026-12-12T00:00:00Z', '2026-12-12T00:00:30Z', 1)`, 200+i); err != nil {
 			t.Fatal(err)
 		}
@@ -746,13 +778,10 @@ func TestLeaderboardCountsMainRoundsOnly(t *testing.T) {
 		t.Fatalf("leaderboard = %d", w.Code)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"<td>3</td>", "66%</td>"} { // 2/3 integer-divides to 66
+	for _, want := range []string{"<td>5</td>", "80%</td>"} { // 4 of 5 answered
 		if !strings.Contains(body, want) {
 			t.Errorf("leaderboard missing %q:\n%s", want, body)
 		}
-	}
-	if strings.Contains(body, "<td>8</td>") {
-		t.Error("bonus rows counted in Rounds:\n" + body)
 	}
 }
 

@@ -178,6 +178,26 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 				v.Prompt = "Which did FEWER people watch?"
 			}
 		}
+	case game.QBonusOtherTitle:
+		v.Kind = "titles"
+		var name string
+		_ = a.DB.QueryRowContext(r.Context(), `
+			SELECT COALESCE(NULLIF(display_name_override,''), display_name)
+			FROM users WHERE id = ?`, q.UserID).Scan(&name)
+		v.Prompt = "Which OTHER title did " + name + " watch?"
+	case game.QBonusOtherReq:
+		v.Kind = "titles"
+		var name string
+		_ = a.DB.QueryRowContext(r.Context(), `
+			SELECT COALESCE(NULLIF(display_name_override,''), display_name)
+			FROM users WHERE id = ?`, q.UserID).Scan(&name)
+		v.Prompt = "What else has " + name + " requested?"
+	case game.QBonusOtherWatch:
+		v.Kind = "players"
+		v.Prompt = "Who was the OTHER person who watched this?"
+	case game.QBonusCount:
+		v.Kind = "titles"
+		v.Prompt = "How many people watched this?"
 	case game.QWhichWatched:
 		v.Kind = "titles"
 		var name string
@@ -385,30 +405,8 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		"user", sess.UserID, "round", roundID, "guess", guessID,
 		"correct", reveal.Reveal.Correct, "points", reveal.Reveal.Points, "streak", reveal.Reveal.Streak)
 	qt, _ := a.Game.QuestionType(r.Context(), roundID)
-	if reveal.Bonus {
-		// Bonus answers replace the bonus card inside the reveal.
-		a.renderFragment(w, "bonus-result.html", bonusResultView{
-			Correct:     reveal.Reveal.Correct,
-			AnswerNames: reveal.Reveal.AnswerNames,
-			Points:      reveal.Reveal.Points,
-			// On this path roundID names the bonus question itself, so qt is
-			// the bonus grain; the reveal carries no offer to read from.
-			Type:      qt,
-			TypeLabel: content.TypeName(qt),
-		})
-		return
-	}
 	a.renderFragment(w, "reveal.html", revealView{Reveal: reveal.Reveal, RoundID: roundID,
 		Type: qt, TypeLabel: content.TypeName(qt)})
-}
-
-// bonusResultView is the client-safe projection of a bonus answer.
-type bonusResultView struct {
-	Correct     bool
-	AnswerNames []string
-	Points      int
-	Type        string
-	TypeLabel   string
 }
 
 // revealView is the client-safe projection of a reveal.

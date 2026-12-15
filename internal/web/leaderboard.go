@@ -32,7 +32,7 @@ func (a *App) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(sum(CASE WHEN r.correct = 1 THEN 1 ELSE 0 END), 0),
 		       u.hide_from_leaderboards
 		FROM questions r JOIN users u ON u.id = r.player_id
-		WHERE r.answered_at IS NOT NULL AND r.bonus_of IS NULL AND u.deleted = 0
+		WHERE r.answered_at IS NOT NULL AND u.deleted = 0
 		GROUP BY u.id
 		ORDER BY sum(r.points) DESC, count(*) ASC, u.display_name`)
 	if err != nil {
@@ -40,12 +40,12 @@ func (a *App) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type raw struct {
-		id       int
-		name     string
-		points   int
-		rounds   int
-		correct  int
-		hidden   int
+		id      int
+		name    string
+		points  int
+		rounds  int
+		correct int
+		hidden  int
 	}
 	var raws []raw
 	for rows.Next() {

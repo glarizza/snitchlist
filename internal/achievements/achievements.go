@@ -40,12 +40,12 @@ func All() []Achievement {
 			Check:       checkStreakLegend},
 		{ID: "tv_tenacious", Name: "TV Tenacious", Emoji: "📺",
 			Description: "Ninety percent on TV questions, ten or more played.",
-			Check:       func(ctx context.Context, db *sql.DB, p int) (bool, string) {
+			Check: func(ctx context.Context, db *sql.DB, p int) (bool, string) {
 				return checkTypeAccuracy(ctx, db, p, "tv", "TV")
 			}},
 		{ID: "movie_maven", Name: "Movie Maven", Emoji: "🎬",
 			Description: "Ninety percent on movie questions, ten or more played.",
-			Check:       func(ctx context.Context, db *sql.DB, p int) (bool, string) {
+			Check: func(ctx context.Context, db *sql.DB, p int) (bool, string) {
 				return checkTypeAccuracy(ctx, db, p, "movie", "movie")
 			}},
 		{ID: "purist", Name: "Purist", Emoji: "🧘",
@@ -92,7 +92,7 @@ func checkPerfectRound(ctx context.Context, db *sql.DB, playerID int) (bool, str
 		SELECT COUNT(*),
 		       COALESCE(SUM(CASE WHEN correct = 1 AND attempts = 1 THEN 1 ELSE 0 END), 0)
 		FROM questions
-		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
+		WHERE player_id = ? AND answered_at IS NOT NULL
 		  AND round_id IN (SELECT id FROM rounds WHERE player_id = ? AND ended_at IS NOT NULL)
 		GROUP BY round_id
 		HAVING COUNT(*) >= 3`, playerID, playerID)
@@ -126,7 +126,7 @@ func checkPerfectRound(ctx context.Context, db *sql.DB, playerID int) (bool, str
 func checkStreakLegend(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT correct, attempts FROM questions
-		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
+		WHERE player_id = ? AND answered_at IS NOT NULL
 		ORDER BY created_at, id`, playerID)
 	if err != nil {
 		return false, ""
@@ -158,7 +158,7 @@ func checkTypeAccuracy(ctx context.Context, db *sql.DB, playerID int, mediaType,
 	err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*), COALESCE(SUM(CASE WHEN r.correct = 1 THEN 1 ELSE 0 END), 0)
 		FROM questions r JOIN media m ON m.id = r.media_id
-		WHERE r.player_id = ? AND r.answered_at IS NOT NULL AND r.bonus_of IS NULL
+		WHERE r.player_id = ? AND r.answered_at IS NOT NULL
 		  AND m.media_type = ?`, playerID, mediaType).Scan(&n, &correct)
 	if err != nil || n == 0 {
 		return false, fmt.Sprintf("no %s questions played yet", label)
@@ -175,7 +175,7 @@ func checkPurist(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM (
 			SELECT round_id FROM questions
-			WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL
+			WHERE player_id = ? AND answered_at IS NOT NULL
 			  AND round_id IS NOT NULL
 			GROUP BY round_id
 			HAVING COALESCE(SUM(hint_used), 0) = 0
@@ -191,9 +191,13 @@ func checkPurist(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 
 func checkBonusBandit(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	var n int
+	// Rare question types answered correctly (spec 20261214-uniform: the
+	// bonus bandit is about rare grains, however they are delivered).
 	err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM questions
-		WHERE player_id = ? AND bonus_of IS NOT NULL AND correct = 1`, playerID).Scan(&n)
+		WHERE player_id = ? AND correct = 1
+		  AND question_type IN ('bonus_other_title','bonus_other_requested',
+		                        'bonus_other_watcher','bonus_count')`, playerID).Scan(&n)
 	if err != nil {
 		return false, ""
 	}
@@ -227,7 +231,7 @@ func checkSpeedReader(ctx context.Context, db *sql.DB, playerID int) (bool, stri
 	err := db.QueryRowContext(ctx, `
 		SELECT AVG(strftime('%s', answered_at) - strftime('%s', created_at)), COUNT(*)
 		FROM questions
-		WHERE player_id = ? AND answered_at IS NOT NULL AND bonus_of IS NULL`,
+		WHERE player_id = ? AND answered_at IS NOT NULL`,
 		playerID).Scan(&avg, &n)
 	if err != nil || n == 0 || !avg.Valid {
 		return false, "no finished rounds yet"
