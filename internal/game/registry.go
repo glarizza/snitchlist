@@ -30,10 +30,7 @@ var questionDefs = map[string]questionDef{
 	QHeadToHead: {Kind: KindMedia, Options: 2, MaxAttempts: 1, BasePoints: 50},
 	// Bonus-origin grains are ordinary questions now; they keep their
 	// historical Rare scoring and their reduced-by-design option sets.
-	QBonusOtherWatch: {Kind: KindUser, BasePoints: 25, FiftyHint: true, FPHint: true},
-	QBonusOtherTitle: {Kind: KindMedia, BasePoints: 25, FiftyHint: true, FPHint: true},
-	QBonusOtherReq:   {Kind: KindUser, BasePoints: 25, FiftyHint: true, FPHint: true},
-	QBonusCount:      {Kind: KindNumeric, Options: 4, BasePoints: 25},
+	QWatchCount: {Kind: KindNumeric, Options: 4, BasePoints: 25},
 }
 
 func defOf(qt string) questionDef { return questionDefs[qt] }
@@ -46,8 +43,7 @@ func WatchTypes() []string {
 // RareTypes is the rare-grain pool: dealt on the same probability gate,
 // whichever grain the shuffle lands on (spec 20261214-uniform U2).
 func RareTypes() []string {
-	return []string{QWhoRequested, QBonusOtherTitle, QBonusOtherReq,
-		QBonusOtherWatch, QBonusCount}
+	return []string{QWhoRequested, QWatchCount, QWhatRequested}
 }
 
 // OptionsFor resolves the option count: registry value wins, else the

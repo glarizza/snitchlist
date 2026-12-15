@@ -51,9 +51,9 @@ func All() []Achievement {
 		{ID: "purist", Name: "Purist", Emoji: "🧘",
 			Description: "Five rounds finished without touching a hint.",
 			Check:       checkPurist},
-		{ID: "bonus_bandit", Name: "Bonus Bandit", Emoji: "🎁",
-			Description: "Ten bonus questions answered correctly.",
-			Check:       checkBonusBandit},
+		{ID: "rare_set", Name: "Rare Set", Emoji: "🃏",
+			Description: "Ten rare-type questions answered correctly.",
+			Check:       checkRareSet},
 		{ID: "night_owl", Name: "Night Owl", Emoji: "🦉",
 			Description: "Ten correct answers on titles the house first watched after midnight.",
 			Check:       checkNightOwl},
@@ -189,15 +189,15 @@ func checkPurist(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	return false, fmt.Sprintf("%d hint-free rounds (need 5)", n)
 }
 
-func checkBonusBandit(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
+func checkRareSet(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	var n int
-	// Rare question types answered correctly (spec 20261214-uniform: the
-	// bonus bandit is about rare question types, however they are delivered).
+	// Rare question types answered correctly (spec 20261214-consolidation:
+	// the rare set is about rare question types, however they are delivered).
 	err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM questions
 		WHERE player_id = ? AND correct = 1
-		  AND question_type IN ('bonus_other_title','bonus_other_requested',
-		                        'bonus_other_watcher','bonus_count')`, playerID).Scan(&n)
+		  AND question_type IN ('who_requested','what_requested',
+		                        'watch_count')`, playerID).Scan(&n)
 	if err != nil {
 		return false, ""
 	}

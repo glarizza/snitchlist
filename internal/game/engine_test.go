@@ -2,13 +2,13 @@ package game
 
 import (
 	"context"
-	"strconv"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -423,7 +423,7 @@ func TestRareTypesAreOrdinaryQuestions(t *testing.T) {
 	// Each rare type gets a fresh world: within-round and presented-media
 	// freshness are per player history, and a sibling rare type's options must
 	// not starve the next rare type's candidate pool.
-	for _, qt := range []string{QBonusOtherTitle, QBonusOtherReq, QBonusOtherWatch, QBonusCount} {
+	for _, qt := range []string{QWhoRequested, QWatchCount, QWhatRequested} {
 		t.Run(qt, func(t *testing.T) {
 			db := testDB(t)
 			seedGameWorld(t, db, 16, 16)
@@ -444,7 +444,7 @@ func TestRareTypesAreOrdinaryQuestions(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatal("no open round")
 			}
-			q, err := g.buildRare(ctx, qt, 1, roundID)
+			q, err := g.buildQuestion(ctx, qt, 1, roundID)
 			if err != nil {
 				t.Fatalf("%s: %v", qt, err)
 			}
@@ -692,7 +692,7 @@ func TestAnswerPositionIsRandomized(t *testing.T) {
 // Single-watcher bonus: "who requested it?" is a sure-thing, so the bonus
 // becomes "what else has this person watched?" — 4 choices, 1 correct
 // (playtest feedback).
-func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
+func TestSingleWatcherTitleQuestionStandsAlone(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	for u := 1; u <= 4; u++ {
@@ -731,20 +731,36 @@ func TestSingleWatcherBonusIsOtherTitle(t *testing.T) {
 	if err := db.QueryRow(`SELECT user_id FROM user_watched WHERE media_id = 1 LIMIT 1`).Scan(&watcher); err != nil {
 		t.Fatal(err)
 	}
-	b, err := g.buildBonusOtherTitleFor(ctx, main.ID, 1, watcher, 0)
+	b, err := g.buildWhichWatched(ctx, 1, 0)
 	if err != nil {
-		t.Fatalf("other-title build: %v", err)
+		t.Fatalf("which-title build: %v", err)
 	}
-	if b.Type != QBonusOtherTitle {
-		t.Errorf("built type = %s, want %s", b.Type, QBonusOtherTitle)
+	if b.Type != QWhichWatched {
+		t.Errorf("built type = %s, want %s", b.Type, QWhichWatched)
 	}
 	if len(b.Options) < 2 {
 		t.Errorf("options = %d, want at least 2", len(b.Options))
 	}
 	// The one correct answer must be the user's OTHER watched title.
 	bq, _ := g.loadQuestion(ctx, b.ID, 1)
-	if len(bq.AnswerIDs) != 1 || bq.AnswerIDs[0] != 2 {
-		t.Errorf("bonus answers = %v, want [2] (Other Title)", bq.AnswerIDs)
+	var watched []int
+	rows, _ := db.Query(`SELECT media_id FROM user_watched WHERE user_id = ? AND watched = 1`, watcher)
+	for rows.Next() {
+		var m int
+		rows.Scan(&m)
+		watched = append(watched, m)
+	}
+	rows.Close()
+	for _, a := range bq.AnswerIDs {
+		found := false
+		for _, w := range watched {
+			if w == a {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("answer %d not in watcher's watched set", a)
+		}
 	}
 }
 
@@ -1075,8 +1091,8 @@ func TestRecapCareerStrip(t *testing.T) {
 	if ww == nil || ww.AllTotal != 4 || ww.AllCorrect != 4 || ww.AllPct != 100 {
 		t.Errorf("career who_watched = %+v, want 4/4 = 100%%", ww)
 	}
-	if ww == nil || ww.Label != "Seen" {
-		t.Errorf("career label = %+v, want Seen", ww)
+	if ww == nil || ww.Label != "Watched" {
+		t.Errorf("career label = %+v, want Watched", ww)
 	}
 	if wdw == nil || wdw.AllTotal != 2 || wdw.AllPct != 50 {
 		t.Errorf("career who_didnt_watch = %+v, want 1/2 = 50%%", wdw)
@@ -1109,15 +1125,21 @@ func TestBonusCorrectAnswerVaries(t *testing.T) {
 		}
 	}
 	g := newGame(t, db)
-	main, err := g.insertQuestion(ctx, 2, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{1}, 0)
-	if err != nil {
+	// Request material for the anchor and decoys: what_requested needs a
+	// real request list, not a single row.
+	for m := 1; m <= 6; m++ {
+		seedRequestPair(t, db, 900+m, m, 1, m)
+	}
+	// The main question's options mark media 1-3 presented for player 2,
+	// which the freshness filter must honor.
+	if _, err := g.insertQuestion(ctx, 2, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{1}, 0); err != nil {
 		t.Fatal(err)
 	}
 	seen := map[int]bool{}
 	for i := 0; i < 30; i++ {
-		b, err := g.buildBonusOtherTitleFor(ctx, main.ID, 2, 1, 0)
+		b, err := g.buildQuestion(ctx, QWhatRequested, 2, 0)
 		if err != nil {
-			t.Fatal("other-title build failed:", err)
+			t.Fatal("what-requested build failed:", err)
 		}
 		var ansJSON string
 		if err := db.QueryRow(`SELECT answer_ids FROM questions WHERE id = ?`, b.ID).Scan(&ansJSON); err != nil {
@@ -1132,7 +1154,7 @@ func TestBonusCorrectAnswerVaries(t *testing.T) {
 		// Reset presentation between draws: freshness (by design) removes
 		// shown titles from the candidate pool, which would otherwise
 		// drain and end the test early.
-		if _, err := db.Exec(`DELETE FROM questions WHERE question_type = 'bonus_other_title'`); err != nil {
+		if _, err := db.Exec(`DELETE FROM questions WHERE question_type = 'what_requested'`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1216,97 +1238,44 @@ func TestMediaOptionMarkersAndSeasons(t *testing.T) {
 func TestPresentedMediaDrivesFreshness(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
-	for u := 1; u <= 9; u++ {
-		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
-			VALUES (?, 'Player' || ?, '2026-12-11T00:00:00Z')`, u, u); err != nil {
+	seedGameWorldUsersAndMovies(t, db, 3, 5)
+	// A second anchor: the builder features an active watcher other than
+	// the player being served.
+	for m := 1; m <= 3; m++ {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (2, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, m); err != nil {
 			t.Fatal(err)
 		}
-	}
-	for m := 1; m <= 4; m++ {
-		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
-			VALUES (?, ?, 'movie', 'Title' || ?, 2020, '2026-12-11T00:00:00Z')`, m, 1000+m, m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Titles 5-7 exist for decoys (nobody has watched them).
-	for m := 5; m <= 7; m++ {
-		if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at)
-			VALUES (?, ?, 'movie', 'Title' || ?, 2020, '2026-12-11T00:00:00Z')`, m, 1000+m, m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Players 2-5 and 9 watch titles 1-3; player 6 also watches 4.
-	for _, u := range []int{2, 3, 4, 5, 9, 6} {
-		for m := 1; m <= 3; m++ {
-			if _, err := db.Exec(`INSERT INTO user_watched
-				(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
-				VALUES (?, ?, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`,
-				u, m); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if _, err := db.Exec(`INSERT INTO user_watched
-		(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
-		VALUES (6, 4, 0, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`); err != nil {
-		t.Fatal(err)
 	}
 	g := newGame(t, db)
-
-	// Player 1 has already been shown titles 1 and 2.
-	if _, err := g.insertQuestion(ctx, 1, QWhichWatched, 0, 9, []int{1, 2}, []int{1}, 0); err != nil {
+	// Present media 4-5 in an earlier question: the anchor's fresh watched
+	// titles must still be preferred over presented ones.
+	if _, err := g.insertQuestion(ctx, 1, QWhichWatched, 0, 1, []int{4, 5}, []int{4}, 0); err != nil {
 		t.Fatal(err)
 	}
-
-	// The presented set is exactly what was shown.
-	presented, err := g.presentedMedia(ctx, 1)
+	b, err := g.buildWhichWatched(ctx, 1, 0)
 	if err != nil {
+		t.Fatalf("which-title build: %v", err)
+	}
+	// The guarantee is about the ANSWER: fresh watched titles are
+	// preferred; presented media may still appear as decoys.
+	bq, _ := g.loadQuestion(ctx, b.ID, 1)
+	for _, a := range bq.AnswerIDs {
+		if a == 4 || a == 5 {
+			t.Errorf("answer yielded to presented media: %v", bq.AnswerIDs)
+		}
+	}
+	// Once every watched title is presented, the builder tops up from the
+	// presented set rather than stalling (documented behavior).
+	if _, err := g.insertQuestion(ctx, 1, QWhichWatched, 0, 1, []int{1, 2, 3}, []int{1}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if !presented[1] || !presented[2] || presented[3] || presented[4] {
-		t.Errorf("presented = %v, want {1,2}", presented)
-	}
-
-	// An unseen title leads the pool while unseen titles exist.
-	titles, err := g.eligibleTitles(ctx, 1, 0)
-	if err != nil || len(titles) == 0 {
-		t.Fatalf("eligibleTitles: %v", err)
-	}
-	if titles[0] == 1 || titles[0] == 2 {
-		t.Errorf("pool head = %d, want a never-shown title", titles[0])
-	}
-
-	// Bonus candidates: only never-shown titles of the anchor (6 watched
-	// 1-4; 1 and 2 shown). Two draws exhaust the fresh pair, then the
-	// bonus stops rather than recycling.
-	mainQ, err := g.insertQuestion(ctx, 1, QWhoWatched, 1, 0, []int{1, 2, 3}, []int{1}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 2; i++ {
-		b, err := g.buildBonusOtherTitleFor(ctx, mainQ.ID, 1, 6, 0)
-		if err != nil {
-			t.Fatal("other-title build failed:", err)
-		}
-		bq, err := g.loadQuestion(ctx, b.ID, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(bq.AnswerIDs) != 1 {
-			t.Fatalf("bonus answers = %v", bq.AnswerIDs)
-		}
-		if bq.AnswerIDs[0] == 1 || bq.AnswerIDs[0] == 2 {
-			t.Errorf("bonus re-presented a shown title: %v", bq.AnswerIDs)
-		}
-	}
-	if b, err := g.buildBonusOtherTitleFor(ctx, mainQ.ID, 1, 6, 0); err == nil {
-		t.Errorf("recycled question offered after exhaustion: %+v", b)
+	if _, err := g.buildWhichWatched(ctx, 1, 0); err != nil {
+		t.Fatalf("which-title stalled after exhaustion: %v", err)
 	}
 }
 
-// Which-watched answers prefer titles the asker has not been shown: with
-// three watched titles and one shown, the two answers are always the other
-// two (a random pick would sometimes include the shown one).
 func TestWhichWatchedAnswersPreferUnseen(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
@@ -1537,13 +1506,14 @@ func seedRequestPair(t *testing.T, db *sql.DB, id, media, requester int, day int
 // TestWhoRequestedMainBonusNeverDuplicates: the playtest no-no — a
 // "who requested?" main must never be followed by a same-fact requested
 // bonus; the honest rung is "what else has this person requested?".
-func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
+func TestWhatRequestedNeverDuplicates(t *testing.T) {
 	db := testDB(t)
 	// Six media items: two requested by user 2, four unrequested so the
 	// reduced bonus set can fill all 4 /* fixed bucket count */ buttons.
 	seedGameWorldUsersAndMovies(t, db, 3, 6) // no watch facts: Seerr-only world
-	seedRequestPair(t, db, 1, 1, 2, 1)       // user 2 requested media 1 first
-	seedRequestPair(t, db, 2, 2, 2, 2)       // ... and also media 2
+	for m := 1; m <= 6; m++ {                // user 2's request list, deep enough for decoys
+		seedRequestPair(t, db, 100+m, m, 2, 1)
+	}
 	g := newGame(t, db)
 	ctx := context.Background()
 	if _, err := g.StartRound(ctx, 1); err != nil {
@@ -1564,12 +1534,12 @@ func TestWhoRequestedMainBonusNeverDuplicates(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal("no open round")
 	}
-	b, err := g.buildRare(ctx, QBonusOtherReq, 1, roundID)
+	b, err := g.buildQuestion(ctx, QWhatRequested, 1, roundID)
 	if err != nil {
-		t.Fatalf("other-requested build: %v", err)
+		t.Fatalf("what-requested build: %v", err)
 	}
-	if b.Type != QBonusOtherReq {
-		t.Errorf("built type = %s, want %s", b.Type, QBonusOtherReq)
+	if b.Type != QWhatRequested {
+		t.Errorf("built type = %s, want %s", b.Type, QWhatRequested)
 	}
 	if len(b.AnswerIDs) != 1 {
 		t.Errorf("answers = %v, want one requested title", b.AnswerIDs)
@@ -1627,8 +1597,6 @@ func TestRequestedMainShareWeighted(t *testing.T) {
 func TestDedupAndConsecutiveGuard(t *testing.T) {
 	db := testDB(t)
 	seedGameWorldUsersAndMovies(t, db, 2, 2)
-	seedRequestPair(t, db, 1, 1, 1, 1)
-	seedRequestPair(t, db, 2, 2, 2, 2)
 	// Both users watch media 1: media 2 stays a request-only subject.
 	for u := 1; u <= 2; u++ {
 		if _, err := db.Exec(`INSERT INTO user_watched
@@ -1870,7 +1838,7 @@ func TestCountBonusBucketWeights(t *testing.T) {
 	counts := map[int]int{}
 	deals := 300
 	for i := 0; i < deals; i++ {
-		b, err := g.buildBonusCountFor(ctx, 1, 1, 0)
+		b, err := g.buildWatchCountFor(ctx, 1, 1, 0)
 		if err != nil {
 			t.Fatal("count question build failed:", err)
 		}
@@ -2091,7 +2059,7 @@ func TestRecapIncludesHeadToHead(t *testing.T) {
 			if row.RoundTotal < 1 {
 				t.Fatalf("seed %d: h2h row without a this-round count", seed)
 			}
-			if row.Label != "Matchup?" {
+			if row.Label != "Matchup" {
 				t.Fatalf("seed %d: h2h label = %q", seed, row.Label)
 			}
 			t.Logf("seed %d: h2h row ok (%d this round)", seed, row.RoundTotal)

@@ -111,6 +111,7 @@ func TestExportIncludesWatchFacts(t *testing.T) {
 		t.Errorf("watched fact = %+v", watched[0])
 	}
 }
+
 // After opt-out, the user's own export contains zero watch facts (the
 // deletion covers export, not just the game surfaces).
 func TestOptedOutExportHasNoWatchFacts(t *testing.T) {

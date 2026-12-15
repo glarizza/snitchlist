@@ -206,8 +206,8 @@ func TestRarePromptsArePlainEnglish(t *testing.T) {
 	app, db, playerID, token := gameWorld(t)
 	n := 0
 	for _, qt := range []string{"who_watched", "who_didnt_watch", "which_watched",
-		"who_requested", "head_to_head", "bonus_other_title", "bonus_other_requested",
-		"bonus_other_watcher"} {
+		"who_requested", "head_to_head", "what_requested",
+		"watch_count"} {
 		if _, err := db.Exec(`INSERT INTO questions
 			(id, player_id, question_type, options, answer_ids, correct, points,
 			 created_at, answered_at)
@@ -225,7 +225,7 @@ func TestRarePromptsArePlainEnglish(t *testing.T) {
 	}
 	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, question_type, options, answer_ids, attempts, created_at, round_id)
-		VALUES (7000, ?, 'bonus_count',
+		VALUES (7000, ?, 'watch_count',
 		        '[1000000,1000001,1000002,1000003]', '[1000001]', 0,
 		        '2026-12-12T00:00:00Z', 1)`, playerID); err != nil {
 		t.Fatal(err)
@@ -241,7 +241,7 @@ func TestRarePromptsArePlainEnglish(t *testing.T) {
 			t.Fatalf("deal = %d", w.Code)
 		}
 		body = w.Body.String()
-		if strings.Contains(body, "chip-bonus_count") {
+		if strings.Contains(body, "chip-watch_count") {
 			break
 		}
 		if strings.Contains(body, "complete!") {
@@ -250,7 +250,7 @@ func TestRarePromptsArePlainEnglish(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(body, "chip-bonus_count") {
+	if !strings.Contains(body, "chip-watch_count") {
 		t.Fatalf("never dealt a count question: %s", body)
 	}
 	for _, bad := range []string{"double", "Double", "Bonus"} {
@@ -527,13 +527,13 @@ func TestRevealStateCuesAndTypeChip(t *testing.T) {
 			Reveal:    game.Reveal{Correct: c.correct, AnswerNames: []string{"Monsters of God"}, Points: 50, TotalPoints: 50},
 			RoundID:   1,
 			Type:      "who_watched",
-			TypeLabel: "Seen",
+			TypeLabel: "Watched",
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		body := w.Body.String()
-		for _, want := range []string{c.state, "verdict-emoji", "chip-who_watched", "Seen"} {
+		for _, want := range []string{c.state, "verdict-emoji", "chip-who_watched", "Watched"} {
 			if !strings.Contains(body, want) {
 				t.Errorf("reveal (correct=%v) missing %q: %s", c.correct, want, body)
 			}
@@ -706,7 +706,7 @@ func TestMatchRecapFlow(t *testing.T) {
 		t.Fatalf("recap deal = %d", w.Code)
 	}
 	for _, want := range []string{"Round #1 complete", "Play again", "Did you know", "first-try",
-		"Seen", "questions asked", "This round", "all-time", "chip-who_watched"} {
+		"Watched", "questions asked", "This round", "all-time", "chip-who_watched"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("recap missing %q", want)
 		}
@@ -767,7 +767,7 @@ func TestLeaderboardCountsAllAnsweredQuestions(t *testing.T) {
 		if _, err := db.Exec(`INSERT INTO questions
 			(id, player_id, question_type, options, answer_ids, correct, attempts, points,
 			 created_at, answered_at, round_id)
-			VALUES (?, 1, 'bonus_other_title', '[]', '[]', 1, 1, 25,
+			VALUES (?, 1, 'which_watched', '[]', '[]', 1, 1, 25,
 			        '2026-12-12T00:00:00Z', '2026-12-12T00:00:30Z', 1)`, 200+i); err != nil {
 			t.Fatal(err)
 		}
@@ -847,6 +847,11 @@ func TestTitleOptionsMarkersLegendHints(t *testing.T) {
 			VALUES (1, 90, ?, 1, '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')`, s); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Only Alice qualifies for which_watched featuring, so the anchor pick
+	// is deterministic and the seasons marker always shows.
+	if _, err := db.Exec(`DELETE FROM user_watched WHERE user_id != 1`); err != nil {
+		t.Fatal(err)
 	}
 
 	// Deal until a which_watched fragment appears, draining others wrong.

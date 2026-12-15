@@ -178,24 +178,14 @@ func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
 				v.Prompt = "Which did FEWER people watch?"
 			}
 		}
-	case game.QBonusOtherTitle:
-		v.Kind = "titles"
-		var name string
-		_ = a.DB.QueryRowContext(r.Context(), `
-			SELECT COALESCE(NULLIF(display_name_override,''), display_name)
-			FROM users WHERE id = ?`, q.UserID).Scan(&name)
-		v.Prompt = "Which OTHER title did " + name + " watch?"
-	case game.QBonusOtherReq:
+	case game.QWhatRequested:
 		v.Kind = "titles"
 		var name string
 		_ = a.DB.QueryRowContext(r.Context(), `
 			SELECT COALESCE(NULLIF(display_name_override,''), display_name)
 			FROM users WHERE id = ?`, q.UserID).Scan(&name)
 		v.Prompt = "What else has " + name + " requested?"
-	case game.QBonusOtherWatch:
-		v.Kind = "players"
-		v.Prompt = "Who was the OTHER person who watched this?"
-	case game.QBonusCount:
+	case game.QWatchCount:
 		v.Kind = "titles"
 		v.Prompt = "How many people watched this?"
 	case game.QWhichWatched:

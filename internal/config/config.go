@@ -11,19 +11,19 @@ import (
 
 // Config holds all runtime configuration, loaded from environment variables.
 type Config struct {
-	SeerrURL        string
-	SeerrAPIKey     string
-	AppURL          string
-	DataDir         string
-	ListenAddr      string
-	TZ              string
-	SyncInterval    time.Duration
-	DataStartDate   time.Time // zero means "all history" (D18)
-	HasStartDate    bool
-	LogLevel        string
+	SeerrURL      string
+	SeerrAPIKey   string
+	AppURL        string
+	DataDir       string
+	ListenAddr    string
+	TZ            string
+	SyncInterval  time.Duration
+	DataStartDate time.Time // zero means "all history" (D18)
+	HasStartDate  bool
+	LogLevel      string
 	// HasSeerr / HasTautulli: complete source pairs (spec 20261214 WS2).
-	HasSeerr        bool
-	HasTautulli     bool
+	HasSeerr    bool
+	HasTautulli bool
 	// Admin declaration is Plex-anchored (spec 20261214 WS1): usernames are
 	// matched case-insensitively; ids are the exact fallback.
 	AdminPlexUsernames []string

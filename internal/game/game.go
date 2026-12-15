@@ -21,15 +21,13 @@ import (
 
 // Question types. Main questions and bonus questions share one table;
 const (
-	QWhoWatched      = "who_watched"
-	QWhoDidntWatch   = "who_didnt_watch"
-	QWhichWatched    = "which_watched"
-	QBonusOtherWatch = "bonus_other_watcher"
-	QBonusOtherTitle = "bonus_other_title"
-	QWhoRequested    = "who_requested"
-	QBonusOtherReq   = "bonus_other_requested"
-	QBonusCount      = "bonus_count"
-	QHeadToHead      = "head_to_head"
+	QWhoWatched    = "who_watched"
+	QWhoDidntWatch = "who_didnt_watch"
+	QWhichWatched  = "which_watched"
+	QWhoRequested  = "who_requested"
+	QWatchCount    = "watch_count"
+	QWhatRequested = "what_requested"
+	QHeadToHead    = "head_to_head"
 
 	// KindNumeric: integer options (the count bonus). Synthetic ids keep
 	// them disjoint from media/user rowids: 1000000 + value.
@@ -178,9 +176,9 @@ func (g *Game) now() time.Time {
 // optionKind is the id space a question type's options live in.
 func optionKind(qt string) string {
 	switch qt {
-	case QWhichWatched, QBonusOtherTitle, QBonusOtherReq, QHeadToHead:
+	case QWhichWatched, QHeadToHead, QWhatRequested:
 		return KindMedia // title-namespace questions
-	case QBonusCount:
+	case QWatchCount:
 		return KindNumeric
 	}
 	return KindUser
@@ -537,17 +535,16 @@ func (g *Game) structureAvailable(ctx context.Context, qt string) bool {
 			}
 		}
 		return false
-	case QBonusOtherWatch:
-		// a title with at least two distinct watchers
+	case QWhatRequested:
+		// an active requester with at least one live request
 		var n int
 		_ = g.DB.QueryRowContext(ctx, `
-			SELECT count(*) FROM (
-				SELECT uw.media_id FROM user_watched uw
-				JOIN users u ON u.id = uw.user_id
-				WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0
-				GROUP BY uw.media_id HAVING count(DISTINCT uw.user_id) >= 2)`).Scan(&n)
+			SELECT count(*) FROM requests r
+			JOIN users u ON u.id = r.requested_by
+			WHERE r.deleted = 0 AND r.status <> 3
+			  AND u.deleted = 0 AND u.opted_out = 0`).Scan(&n)
 		return n > 0
-	case QBonusCount:
+	case QWatchCount:
 		// a titled title with at least one watcher (the builder's pool)
 		counts := g.watcherCounts(ctx)
 		for id, n := range counts {
@@ -561,23 +558,6 @@ func (g *Game) structureAvailable(ctx context.Context, qt string) bool {
 			}
 		}
 		return false
-	case QBonusOtherTitle:
-		// an active watcher to anchor on
-		var n int
-		_ = g.DB.QueryRowContext(ctx, `
-			SELECT count(*) FROM user_watched uw
-			JOIN users u ON u.id = uw.user_id
-			WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0`).Scan(&n)
-		return n > 0
-	case QBonusOtherReq:
-		// an active requester to anchor on
-		var n int
-		_ = g.DB.QueryRowContext(ctx, `
-			SELECT count(*) FROM requests r
-			JOIN users u ON u.id = r.requested_by
-			WHERE r.deleted = 0 AND r.status <> 3
-			  AND u.deleted = 0 AND u.opted_out = 0`).Scan(&n)
-		return n > 0
 	}
 	return false
 }
@@ -695,8 +675,18 @@ func (g *Game) buildQuestion(ctx context.Context, qt string, playerID, roundID i
 		return g.buildWhoDidntWatch(ctx, playerID, roundID)
 	case QHeadToHead:
 		return g.buildHeadToHead(ctx, playerID, roundID)
-	case QBonusOtherTitle, QBonusOtherReq, QBonusOtherWatch, QBonusCount:
-		return g.buildRare(ctx, qt, playerID, roundID)
+	case QWhatRequested:
+		anchor := g.randomAnchor(ctx, playerID, false)
+		if anchor == 0 {
+			return Question{}, ErrNoRounds
+		}
+		return g.buildWhatRequestedFor(ctx, roundID, playerID, anchor, 0)
+	case QWatchCount:
+		mid, err := g.pickCountMedia(ctx, playerID)
+		if err != nil || mid == 0 {
+			return Question{}, ErrNoRounds
+		}
+		return g.buildWatchCountFor(ctx, playerID, roundID, mid)
 	}
 	return Question{}, ErrNoRounds
 }
@@ -811,6 +801,22 @@ func (g *Game) buildWhoRequested(ctx context.Context, playerID, roundID int) (Qu
 		return Question{}, ErrNoRounds
 	}
 	mediaID := titles[0]
+	// Main-title preference (spec 20261214-consolidation): when the round's
+	// own title is itself a fresh request, ask about it first so the
+	// question keeps its tie to the round; otherwise any fresh requested
+	// title serves — the fallback chain replaces the absorbed "whose
+	// request?" grain and its anchor plumbing.
+	var mainMedia int
+	_ = g.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(media_id, 0) FROM questions
+		WHERE round_id = ? AND media_id IS NOT NULL
+		ORDER BY id LIMIT 1`, roundID).Scan(&mainMedia)
+	for _, t := range titles {
+		if t == mainMedia {
+			mediaID = t
+			break
+		}
+	}
 	var answer int
 	if err := g.DB.QueryRowContext(ctx, `
 		SELECT requested_by FROM requests
@@ -1383,8 +1389,7 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 	// multi-title answer set still shows the art of what the player
 	// actually chose; a wrong guess on a multi-title set names them all
 	// and stays text-only — no single poster exists to fake.
-	if !mediaID.Valid && len(names) == 1 &&
-		(qt == QWhichWatched || qt == QBonusOtherTitle) {
+	if !mediaID.Valid && len(names) == 1 && qt == QWhichWatched {
 		var title, poster, mtype string
 		var year int
 		if err := g.DB.QueryRowContext(ctx, `
@@ -1454,54 +1459,6 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 		}
 	}
 	return r
-}
-
-func (g *Game) buildBonusOtherRequestedFor(ctx context.Context, mainRoundID, playerID, anchorUser, excludeMedia int) (Question, error) {
-	if anchorUser == 0 {
-		return Question{}, ErrNoRounds
-	}
-	requested, err := g.titlesRequestedBy(ctx, anchorUser)
-	if err != nil {
-		return Question{}, ErrNoRounds
-	}
-	var candidates []int
-	for _, t := range requested {
-		if t == excludeMedia {
-			continue
-		}
-		candidates = append(candidates, t)
-	}
-	// Fresh first: a bonus about an already-shown title is the recycled-
-	// question feel playtest flagged.
-	presented, err := g.presentedMedia(ctx, playerID)
-	if err != nil {
-		return Question{}, ErrNoRounds
-	}
-	var fresh []int
-	for _, t := range candidates {
-		if !presented[t] {
-			fresh = append(fresh, t)
-		}
-	}
-	candidates = fresh
-	if len(candidates) == 0 {
-		return Question{}, ErrNoRounds
-	}
-	decoys, err := g.unrequestedTitlesBy(ctx, anchorUser, g.optionsFor(QBonusOtherReq)-1, presented)
-	if err != nil {
-		return Question{}, ErrNoRounds
-	}
-	ids := append([]int{candidates[0]},
-		g.pickFrom(ctx, decoys, g.optionsFor(QBonusOtherReq)-1, map[int]bool{candidates[0]: true})...)
-	if len(ids) < 2 {
-		return Question{}, ErrNoRounds
-	}
-	q, err := g.insertQuestion(ctx, playerID, QBonusOtherReq, 0, anchorUser, ids,
-		candidates[:1], g.roundOfQuestion(ctx, mainRoundID))
-	if err != nil {
-		return Question{}, ErrNoRounds
-	}
-	return q, nil
 }
 
 // seenMediaThisRound: media ids already dealt as a subject or option in the
@@ -1595,6 +1552,50 @@ func (g *Game) titledMedia(ctx context.Context) []int {
 // watch?" between two titles whose watcher counts differ by 1 or 2 (no
 // ties, no blowouts: 8-vs-0 is not a question, it's a formality). One-shot
 // by registry definition (50 points or 0).
+// buildWhatRequestedFor: "what else has this person requested?" — the
+// request-flavored twin of which_watched: options live in the title
+// namespace and the answer is a title this person put on the request list.
+// Kept as its own type (spec 20261214-question-type-consolidation) because
+// the fact differs: requested, not watched.
+func (g *Game) buildWhatRequestedFor(ctx context.Context, roundID, playerID, anchorUser, excludeMedia int) (Question, error) {
+	if anchorUser == 0 {
+		return Question{}, ErrNoRounds
+	}
+	requested, err := g.titlesRequestedBy(ctx, anchorUser)
+	if err != nil || len(requested) == 0 {
+		return Question{}, ErrNoRounds
+	}
+	var candidates []int
+	for _, t := range requested {
+		if t == excludeMedia {
+			continue
+		}
+		candidates = append(candidates, t)
+	}
+	presented, err := g.presentedMedia(ctx, playerID)
+	if err != nil {
+		return Question{}, ErrNoRounds
+	}
+	var fresh []int
+	for _, t := range candidates {
+		if !presented[t] {
+			fresh = append(fresh, t)
+		}
+	}
+	pool := fresh
+	if len(pool) == 0 {
+		pool = candidates
+	}
+	pick := g.pickFrom(ctx, pool, 1, map[int]bool{})
+	if len(pick) == 0 {
+		return Question{}, ErrNoRounds
+	}
+	answer := pick[0]
+	decoys := g.pickFrom(ctx, pool, g.optionsFor(QWhatRequested)-1, map[int]bool{answer: true})
+	opts := append([]int{answer}, decoys...)
+	return g.insertQuestion(ctx, playerID, QWhatRequested, 0, 0, opts, []int{answer}, roundID)
+}
+
 func (g *Game) buildHeadToHead(ctx context.Context, playerID, roundID int) (Question, error) {
 	seen := g.seenMediaThisRound(ctx, playerID, roundID)
 	counts := g.watcherCounts(ctx)
@@ -1648,13 +1649,13 @@ func (g *Game) buildHeadToHead(ctx context.Context, playerID, roundID int) (Ques
 	return Question{}, ErrNoRounds
 }
 
-// buildBonusCountFor: "how many people watched this?" — the count bonus.
+// buildWatchCountFor: "how many people watched this?" — the count type.
 // The answer bucket is drawn FIRST from countBucketWeights (playtest feedback: the
 // answer's variety is designed, not inherited), then a title from that
 // bucket; empty buckets fall back in weight order, then to any candidate.
 // Options are four distinct integers (numeric id space); the reveal never
 // prints a count on a main, so this fact has exactly one home.
-func (g *Game) buildBonusCountFor(ctx context.Context, playerID, roundID, mainMediaID int) (Question, error) {
+func (g *Game) buildWatchCountFor(ctx context.Context, playerID, roundID, mainMediaID int) (Question, error) {
 	seen := g.seenMediaThisRound(ctx, playerID, roundID)
 	delete(seen, mainMediaID) // the main's own title is excluded below anyway
 	counts := g.watcherCounts(ctx)
@@ -1711,7 +1712,7 @@ func (g *Game) buildBonusCountFor(ctx context.Context, playerID, roundID, mainMe
 	})
 	values := []int{count}
 	for _, d := range decoyPool {
-		if len(values) == g.optionsFor(QBonusCount) {
+		if len(values) == g.optionsFor(QWatchCount) {
 			break
 		}
 		if d < 0 {
@@ -1727,7 +1728,7 @@ func (g *Game) buildBonusCountFor(ctx context.Context, playerID, roundID, mainMe
 			values = append(values, d)
 		}
 	}
-	for len(values) < g.optionsFor(QBonusCount) {
+	for len(values) < g.optionsFor(QWatchCount) {
 		candidate := len(values) + 1
 		values = append(values, candidate)
 	}
@@ -1741,7 +1742,7 @@ func (g *Game) buildBonusCountFor(ctx context.Context, playerID, roundID, mainMe
 			answer = append(answer, id)
 		}
 	}
-	q, err := g.insertQuestion(ctx, playerID, QBonusCount, 0, 0, opts, answer, roundID)
+	q, err := g.insertQuestion(ctx, playerID, QWatchCount, 0, 0, opts, answer, roundID)
 	if err != nil {
 		return Question{}, err
 	}
@@ -1756,73 +1757,35 @@ func (g *Game) roundOptionIDs(ctx context.Context, roundID int) []int {
 	return ids
 }
 
-// buildBonusOtherWatch: "who was the other person who watched this?" — a
-// fresh title with at least two watchers; the correct option is one of its
-// watchers and the rest fill the option set (spec 20261214-uniform U2).
-func (g *Game) buildBonusOtherWatch(ctx context.Context, playerID, roundID int) (Question, error) {
-	seen := g.seenMediaThisRound(ctx, playerID, roundID)
-	var mediaIDs []int
-	rows, err := g.DB.QueryContext(ctx, `
-		SELECT uw.media_id FROM user_watched uw
-		JOIN users u ON u.id = uw.user_id
-		WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0
-		GROUP BY uw.media_id HAVING COUNT(DISTINCT uw.user_id) >= 2`)
-	if err != nil {
-		return Question{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err == nil && !seen[id] {
-			mediaIDs = append(mediaIDs, id)
-		}
-	}
-	if len(mediaIDs) == 0 {
-		return Question{}, ErrNoRounds
-	}
-	mediaID := mediaIDs[g.rand().Intn(len(mediaIDs))]
-	watchers, err := g.watchersOf(ctx, mediaID)
-	if err != nil || len(watchers) < 2 {
-		return Question{}, ErrNoRounds
-	}
-	want := g.optionsFor(QBonusOtherWatch)
-	if want > len(watchers) {
-		want = len(watchers)
-	}
-	correct := watchers[g.rand().Intn(len(watchers))]
-	ids := append([]int{correct},
-		g.pickFrom(ctx, watchers, want-1, map[int]bool{correct: true})...)
-	if len(ids) < 2 {
-		return Question{}, ErrNoRounds
-	}
-	return g.insertQuestion(ctx, playerID, QBonusOtherWatch, mediaID, 0, ids,
-		[]int{correct}, roundID)
-}
-
-// randomAnchor picks an active user with at least one title in the grain's
-// material: watched titles for the other-title grain, requested for the
-// other-requests grain. A standalone rare question has no main to anchor
-// on, so the subject is chosen inside the deal.
+// randomAnchor picks an active user with at least one title in the
+// requested (watched=false) or watched (true) namespace, other than the
+// player being served.
 func (g *Game) randomAnchor(ctx context.Context, playerID int, watched bool) int {
-	users, err := g.activeUsers(ctx)
+	cond := `EXISTS (SELECT 1 FROM requests r WHERE r.requested_by = u.id
+	               AND r.deleted = 0 AND r.status <> 3)`
+	if watched {
+		cond = `EXISTS (SELECT 1 FROM user_watched uw WHERE uw.user_id = u.id
+		              AND uw.watched = 1)`
+	}
+	rows, err := g.DB.QueryContext(ctx, fmt.Sprintf(`
+		SELECT u.id FROM users u
+		WHERE u.deleted = 0 AND u.opted_out = 0 AND u.id <> ? AND %s`, cond), playerID)
 	if err != nil {
 		return 0
 	}
-	g.rand().Shuffle(len(users), func(i, j int) {
-		users[i], users[j] = users[j], users[i]
-	})
-	for _, u := range users {
-		var titles []int
-		if watched {
-			titles, err = g.titlesWatchedBy(ctx, u)
-		} else {
-			titles, err = g.titlesRequestedBy(ctx, u)
-		}
-		if err == nil && len(titles) > 0 {
-			return u
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
 		}
 	}
-	return 0
+	if len(ids) == 0 {
+		return 0
+	}
+	g.rand().Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+	return ids[0]
 }
 
 // pickCountMedia chooses a fresh titled media row with at least one watcher.
@@ -1850,107 +1813,6 @@ func (g *Game) pickCountMedia(ctx context.Context, playerID int) (int, error) {
 		}
 	}
 	return 0, nil
-}
-
-// buildRare deals a rare-grain question as an ordinary slot (spec
-// 20261214-uniform U2): the subject is chosen inside the builder because
-// there is no main question to anchor on anymore.
-func (g *Game) buildRare(ctx context.Context, qt string, playerID, roundID int) (Question, error) {
-	switch qt {
-	case QBonusOtherTitle:
-		anchor := g.randomAnchor(ctx, playerID, true)
-		if anchor == 0 {
-			return Question{}, ErrNoRounds
-		}
-		return g.buildBonusOtherTitleFor(ctx, roundID, playerID, anchor, 0)
-	case QBonusOtherReq:
-		anchor := g.randomAnchor(ctx, playerID, false)
-		if anchor == 0 {
-			return Question{}, ErrNoRounds
-		}
-		return g.buildBonusOtherRequestedFor(ctx, roundID, playerID, anchor, 0)
-	case QBonusOtherWatch:
-		return g.buildBonusOtherWatch(ctx, playerID, roundID)
-	case QBonusCount:
-		mid, err := g.pickCountMedia(ctx, playerID)
-		if err != nil || mid == 0 {
-			return Question{}, ErrNoRounds
-		}
-		return g.buildBonusCountFor(ctx, playerID, roundID, mid)
-	}
-	return Question{}, ErrNoRounds
-}
-
-// buildBonusOtherTitleFor: a bonus of "another title this person watched",
-// anchored on anchorUser. excludeMedia (0 for the which_watched case, where
-// the current title is already among the round's options) keeps the title
-// being asked about out of the candidate set. The prompt is personalized
-// with the person's name when anchored on a watcher (single-watcher case).
-func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerID, anchorUser, excludeMedia int) (Question, error) {
-	if anchorUser == 0 {
-		return Question{}, ErrNoRounds
-	}
-	// inMain only applies when the main round's options live in the MEDIA
-	// namespace (which_watched). For the single-watcher who_watched case
-	// the options are PLAYER ids — excluding candidates by them would
-	// collide across namespaces (media 3 dropped because player 3 was an
-	// option). excludeMedia covers the title being asked about instead.
-	var mainQT string
-	_ = g.DB.QueryRowContext(ctx, `SELECT question_type FROM questions WHERE id = ?`, mainRoundID).Scan(&mainQT)
-	inMain := map[int]bool{}
-	if mainQT == QWhichWatched {
-		for _, id := range g.roundOptionIDs(ctx, mainRoundID) {
-			inMain[id] = true
-		}
-	}
-	watched, err := g.titlesWatchedBy(ctx, anchorUser)
-	if err != nil {
-		return Question{}, ErrNoRounds
-	}
-	var candidates []int
-	for _, t := range watched {
-		if inMain[t] || t == excludeMedia {
-			continue
-		}
-		candidates = append(candidates, t)
-	}
-	// Fresh first: a bonus about an already-shown title is exactly the
-	// recycled-question feel playtest flagged.
-	presented, err := g.presentedMedia(ctx, playerID)
-	if err != nil {
-		return Question{}, ErrNoRounds
-	}
-	var fresh []int
-	for _, t := range candidates {
-		if !presented[t] {
-			fresh = append(fresh, t)
-		}
-	}
-	candidates = fresh
-	if len(candidates) == 0 {
-		return Question{}, ErrNoRounds
-	}
-	// Shuffle: the correct answer must not be the lowest media_id (the
-	// first title ever synced) — playtest saw "what else has X watched?"
-	// repeat the same movie forever.
-	g.rand().Shuffle(len(candidates), func(i, j int) {
-		candidates[i], candidates[j] = candidates[j], candidates[i]
-	})
-	decoys, err := g.unwatchedTitlesBy(ctx, anchorUser, g.optionsFor(QBonusOtherTitle), presented)
-	if err != nil {
-		return Question{}, ErrNoRounds
-	}
-	ids := append([]int{candidates[0]},
-		g.pickFrom(ctx, decoys, g.optionsFor(QBonusOtherTitle)-1, map[int]bool{candidates[0]: true})...)
-	if len(ids) < 2 {
-		return Question{}, ErrNoRounds
-	}
-	q, err := g.insertQuestion(ctx, playerID, QBonusOtherTitle, 0, anchorUser, ids,
-		candidates[:1], g.roundOfQuestion(ctx, mainRoundID))
-	if err != nil {
-		return Question{}, ErrNoRounds
-	}
-	return q, nil
 }
 
 func (g *Game) UseHint(ctx context.Context, roundID, playerID int) ([]Option, error) {

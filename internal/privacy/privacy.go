@@ -8,11 +8,11 @@
 package privacy
 
 import (
-	"strconv"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -249,7 +249,7 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 	}
 	qrows, err := s.DB.QueryContext(ctx, `
 		SELECT r.question_type, COALESCE(m.title,''), COALESCE(m.media_type,''),
-		       CASE WHEN r.question_type IN ('which_watched','bonus_other_title')
+		       CASE WHEN r.question_type IN ('which_watched','what_requested')
 		            THEN COALESCE((SELECT title FROM media WHERE id = r.guessed_id), '')
 		            ELSE COALESCE((SELECT COALESCE(NULLIF(display_name_override,''), display_name)
 		                           FROM users WHERE id = r.guessed_id), '')
@@ -362,16 +362,16 @@ func (s *Service) ExportData(ctx context.Context, userID int) (map[string]any, e
 			"first_login_at":         firstLogin,
 			"last_login_at":          lastLogin,
 		},
-		"requests": requests,
+		"requests":  requests,
 		"questions": questions,
 		"rounds":    rounds,
-		"watched":  watched,
+		"watched":   watched,
 	}, nil
 }
 
 // roundExport is one exported round: when it started and (if finished) ended.
 type roundExport struct {
-	ID     int    `json:"id"`
+	ID      int    `json:"id"`
 	Started string `json:"started_at"`
 	Ended   string `json:"ended_at,omitempty"`
 }

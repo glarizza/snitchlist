@@ -22,12 +22,14 @@ func testDB(t *testing.T) *sql.DB {
 
 func TestTypeName(t *testing.T) {
 	for slug, want := range map[string]string{
-		"who_watched":           "Seen",
-		"who_didnt_watch":       "Unseen",
-		"which_watched":         "Which?",
-		"who_requested":         "Requested?",
-		"bonus_other_requested": "Other requests?",
-		"brand_new_type":        "brand_new_type",
+		"who_watched":     "Watched",
+		"who_didnt_watch": "Didn't Watch",
+		"which_watched":   "Which title?",
+		"who_requested":   "Requested?",
+		"what_requested":  "Also requested?",
+		"head_to_head":    "Matchup",
+		"watch_count":     "How many watched?",
+		"brand_new_type":  "brand_new_type",
 	} {
 		if got := TypeName(slug); got != want {
 			t.Errorf("TypeName(%q) = %q, want %q", slug, got, want)

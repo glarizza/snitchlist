@@ -59,7 +59,7 @@ func seedBonus(t *testing.T, db *sql.DB, id, player, correct int) {
 	if _, err := db.Exec(`INSERT INTO questions
 		(id, player_id, question_type, options, answer_ids, correct, attempts,
 		 created_at, answered_at)
-		VALUES (?, ?, 'bonus_other_title', '[]', '[]', ?, 1,
+		VALUES (?, ?, 'watch_count', '[]', '[]', ?, 1,
 		        '2026-12-12T00:00:00Z', '2026-12-12T00:00:01Z')`,
 		id, player, correct); err != nil {
 		t.Fatal(err)
@@ -198,7 +198,7 @@ func TestPurist(t *testing.T) {
 	}
 }
 
-func TestBonusBandit(t *testing.T) {
+func TestRareSet(t *testing.T) {
 	db := testDB(t)
 	seedUser(t, db, 1)
 	for i := 0; i < 10; i++ {
@@ -206,9 +206,9 @@ func TestBonusBandit(t *testing.T) {
 			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z")
 		seedBonus(t, db, 200+i, 1, 1)
 	}
-	unlocked, _ := check(t, db, "bonus_bandit", 1)
+	unlocked, _ := check(t, db, "rare_set", 1)
 	if !unlocked {
-		t.Error("10 correct bonuses should unlock Bonus Bandit")
+		t.Error("10 correct rare-type answers should unlock Rare Set")
 	}
 }
 

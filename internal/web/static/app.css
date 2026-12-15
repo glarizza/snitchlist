@@ -14,10 +14,8 @@
 .chip-which_watched     { background: #3a2f14; color: #ffd479; }
 .chip-who_requested     { background: #2b1d3a; color: #c9a0ff; }
 .chip-head_to_head      { background: #14303a; color: #79d4ff; }
-.chip-bonus_count       { background: #14303a; color: #79d4ff; }
-.chip-bonus_other_watcher { background: #1d3a24; color: #7ee2a0; }
-.chip-bonus_other_title   { background: #3a2f14; color: #ffd479; }
-.chip-bonus_other_requested { background: #2b1d3a; color: #c9a0ff; }
+.chip-watch_count      { background: #14303a; color: #79d4ff; }
+.chip-what_requested   { background: #2b1d3a; color: #c9a0ff; }
 .question-chip { margin: 0 0 0.4rem 0; }
 
 /* --- state cues: the border carries the verdict (playtest 20261214:
@@ -40,14 +38,6 @@
   padding: 0.95rem 1rem; font-size: 1.2rem; font-weight: 700;
   background: #e5a00d; color: #000; border: none; border-radius: 12px;
   cursor: pointer;
-}
-
-/* Nested bonus card inside a washed reveal: a tinted shade of the wash,
-   never an opaque black box on green (playtest 20261214). */
-#game.reveal-correct #bonus-card,
-#game.reveal-wrong #bonus-card {
-  background: rgba(0, 0, 0, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.22);
 }
 
 /* --- responsive: two breakpoints, no more (spec 20261214 R4) --- */

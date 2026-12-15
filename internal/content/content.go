@@ -56,7 +56,7 @@ func Tips() []Tip {
 		{
 			ID:        "chips", // internal key; player-facing copy says "question types"
 			MinRounds: 1,
-			Text:      "Question types, decoded: Seen = they watched it, Unseen = they haven't seen it, Which? = which title they watched, Requested? = who put it on the request list, Head-to-head? = which of the two people more (or fewer) watched.",
+			Text:      "Question types, decoded: Watched = they watched it, Didn't Watch = they haven't, Which title? = which title they watched, Matchup = which of the two people more watched, and the rare three: Requested? = who put it on the request list, Also requested? = what else they requested, How many watched? = how many people watched it.",
 		},
 	}
 }
@@ -98,23 +98,19 @@ func Pick(roundID, matches int) (Fact, Tip, int) {
 func TypeName(slug string) string {
 	switch slug {
 	case "who_watched":
-		return "Seen"
+		return "Watched"
 	case "who_didnt_watch":
-		return "Unseen" // playtest feedback 20261214: "Missed" read as "you missed the question"
+		return "Didn't Watch" // playtest feedback 20261214: "Missed" read as "you missed the question"
 	case "which_watched":
-		return "Which?"
+		return "Which title?"
 	case "who_requested":
 		return "Requested?" // design decision 20261214: Seerr's word is "request"
 	case "head_to_head":
-		return "Matchup?"
-	case "bonus_count":
-		return "How many?"
-	case "bonus_other_requested":
-		return "Other requests?"
-	case "bonus_other_title":
-		return "Other titles?"
-	case "bonus_other_watcher":
-		return "Other watchers?"
+		return "Matchup" // owner 20261214: a statement of format, not a question
+	case "watch_count":
+		return "How many watched?"
+	case "what_requested":
+		return "Also requested?"
 	default:
 		return slug
 	}
