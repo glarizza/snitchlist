@@ -537,6 +537,47 @@ func (g *Game) structureAvailable(ctx context.Context, qt string) bool {
 			}
 		}
 		return false
+	case QBonusOtherWatch:
+		// a title with at least two distinct watchers
+		var n int
+		_ = g.DB.QueryRowContext(ctx, `
+			SELECT count(*) FROM (
+				SELECT uw.media_id FROM user_watched uw
+				JOIN users u ON u.id = uw.user_id
+				WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0
+				GROUP BY uw.media_id HAVING count(DISTINCT uw.user_id) >= 2)`).Scan(&n)
+		return n > 0
+	case QBonusCount:
+		// a titled title with at least one watcher (the builder's pool)
+		counts := g.watcherCounts(ctx)
+		for id, n := range counts {
+			if n == 0 {
+				continue
+			}
+			var title string
+			if err := g.DB.QueryRowContext(ctx,
+				`SELECT COALESCE(title,'') FROM media WHERE id = ?`, id).Scan(&title); err == nil && title != "" {
+				return true
+			}
+		}
+		return false
+	case QBonusOtherTitle:
+		// an active watcher to anchor on
+		var n int
+		_ = g.DB.QueryRowContext(ctx, `
+			SELECT count(*) FROM user_watched uw
+			JOIN users u ON u.id = uw.user_id
+			WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0`).Scan(&n)
+		return n > 0
+	case QBonusOtherReq:
+		// an active requester to anchor on
+		var n int
+		_ = g.DB.QueryRowContext(ctx, `
+			SELECT count(*) FROM requests r
+			JOIN users u ON u.id = r.requested_by
+			WHERE r.deleted = 0 AND r.status <> 3
+			  AND u.deleted = 0 AND u.opted_out = 0`).Scan(&n)
+		return n > 0
 	}
 	return false
 }
