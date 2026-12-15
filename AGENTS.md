@@ -98,6 +98,10 @@ ai-specs/              the intent record (see §2)
   changes especially, since tests cannot see them.
 - Push to the PR once local playtest has borne out the change. CI (required
   `test` check on main) then guards the merge.
+- **Merges are human-only.** The agent never merges a pull request — not to
+  land a fix, not to "wrap up" a release — unless the owner explicitly asks
+  for that specific merge in writing. Opening the PR, pushing, and reporting
+  status is the agent's lane; clicking merge is the owner's.
 - Releases are pressed on demand via the `release-dispatch` workflow (the
   button, or `gh workflow run release-dispatch.yml`), never by pushing tags
   by hand. Its guardrails (VERSION ahead of tags, no existing tag, actor
