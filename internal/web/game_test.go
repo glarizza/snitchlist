@@ -494,17 +494,82 @@ func TestBonusResultHasExplicitConfirmation(t *testing.T) {
 	app, _, _, _ := gameWorld(t)
 	for _, c := range []struct {
 		correct bool
-		want    string
-	}{{true, "🎉 Correct!"}, {false, "❌ Not quite."}} {
+		word    string
+		state   string
+	}{{true, "Correct!", "reveal-correct"}, {false, "Not quite.", "reveal-wrong"}} {
 		w := httptest.NewRecorder()
 		err := app.Tmpl.ExecuteTemplate(w, "bonus-result.html", bonusResultView{
 			Correct: c.correct, AnswerNames: []string{"Monsters of God"}, Points: 25,
+			Type: "bonus_other_title", TypeLabel: "Other titles?",
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(w.Body.String(), c.want) {
-			t.Errorf("bonus result (correct=%v) missing %q: %s", c.correct, c.want, w.Body.String())
+		body := w.Body.String()
+		for _, want := range []string{c.word, "verdict-emoji", c.state,
+			"chip-bonus_other_title", "Other titles?"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("bonus result (correct=%v) missing %q: %s", c.correct, want, body)
+			}
+		}
+	}
+}
+
+// The reveal carries the same state cues as the bonus card, plus the
+// question-type chip so the verdict and the vocabulary arrive together.
+func TestRevealStateCuesAndTypeChip(t *testing.T) {
+	app, _, _, _ := gameWorld(t)
+	for _, c := range []struct {
+		correct bool
+		state   string
+	}{{true, "reveal-correct"}, {false, "reveal-wrong"}} {
+		w := httptest.NewRecorder()
+		err := app.Tmpl.ExecuteTemplate(w, "reveal.html", revealView{
+			Reveal:    game.Reveal{Correct: c.correct, AnswerNames: []string{"Monsters of God"}, Points: 50, TotalPoints: 50},
+			RoundID:   1,
+			Type:      "who_watched",
+			TypeLabel: "Seen",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := w.Body.String()
+		for _, want := range []string{c.state, "verdict-emoji", "chip-who_watched", "Seen"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("reveal (correct=%v) missing %q: %s", c.correct, want, body)
+			}
+		}
+	}
+}
+
+// Every round fragment shows its question-type chip next to the prompt so
+// the recap vocabulary is familiar before the wrap-up, not only at it.
+func TestRoundFragmentsShowTypeChip(t *testing.T) {
+	app, _, _, _ := gameWorld(t)
+	for _, tpl := range []string{"round-titles.html", "round-players.html", "round-matchup.html"} {
+		w := httptest.NewRecorder()
+		err := app.Tmpl.ExecuteTemplate(w, tpl, roundView{
+			RoundID: 1, Type: "which_watched", TypeLabel: "Which?",
+			Kind: "titles", Prompt: "Which of these did someone watch?",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body := w.Body.String(); !strings.Contains(body, "chip-which_watched") || !strings.Contains(body, "Which?") {
+			t.Errorf("%s missing type chip: %s", tpl, body)
+		}
+	}
+	// A wrong guess must not lose the chip mid-round (playtest 20261214).
+	{
+		w := httptest.NewRecorder()
+		err := app.Tmpl.ExecuteTemplate(w, "wrongguess.html", hintView{
+			RoundID: 1, Type: "which_watched", TypeLabel: "Which?", Options: nil,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body := w.Body.String(); !strings.Contains(body, "chip-which_watched") {
+			t.Errorf("wrongguess missing type chip: %s", body)
 		}
 	}
 }
@@ -763,7 +828,7 @@ func TestTitleOptionsMarkersLegendHints(t *testing.T) {
 			t.Fatalf("round = %d", w.Code)
 		}
 		body = w.Body.String()
-		if strings.Contains(body, "has been watching things") {
+		if strings.Contains(body, "chip-which_watched") {
 			break
 		}
 		roundID, _, optionIDs, answers := currentRound(t, db, playerID)
@@ -785,7 +850,7 @@ func TestTitleOptionsMarkersLegendHints(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(body, "has been watching things") {
+	if !strings.Contains(body, "chip-which_watched") {
 		t.Fatal("never saw a which_watched round")
 	}
 	for _, want := range []string{"🎬", "📺", "S1, S2", "the seasons that person watched", "💡 HINTS"} {

@@ -106,6 +106,10 @@ type BonusOffer struct {
 	RoundID int
 	Prompt  string
 	Options []Option
+	// Type/TypeLabel identify the bonus grain so the card and its result
+	// carry the same question-type chip the recap uses (spec 20261214 C3).
+	Type      string
+	TypeLabel string
 }
 
 // Reveal is shown after the final guess.
@@ -1473,7 +1477,8 @@ func (g *Game) offerBonusLadder(ctx context.Context, mainRoundID, playerID int, 
 		if err != nil {
 			return nil
 		}
-		return &BonusOffer{RoundID: q.ID, Prompt: bonusPrompt(q.Type), Options: q.Options}
+		return &BonusOffer{RoundID: q.ID, Prompt: bonusPrompt(q.Type), Options: q.Options,
+			Type: q.Type, TypeLabel: typeName(q.Type)}
 	}
 	var mid int
 	if mediaID.Valid {
@@ -1615,7 +1620,8 @@ func (g *Game) buildBonusOtherRequestedFor(ctx context.Context, mainRoundID, pla
 		return nil
 	}
 	g.linkBonus(ctx, q.ID, mainRoundID)
-	return &BonusOffer{RoundID: q.ID, Prompt: prompt, Options: q.Options}
+	return &BonusOffer{RoundID: q.ID, Prompt: prompt, Options: q.Options,
+		Type: QBonusOtherReq, TypeLabel: typeName(QBonusOtherReq)}
 }
 
 // seenMediaThisRound: media ids already dealt as a subject or option in the
@@ -1863,7 +1869,8 @@ func (g *Game) buildBonusCountFor(ctx context.Context, playerID, roundID, mainMe
 		`UPDATE questions SET bonus_of = ? WHERE id = ?`, roundID, q.ID); uerr != nil {
 		return nil
 	}
-	return &BonusOffer{RoundID: q.ID, Prompt: bonusPrompt(QBonusCount), Options: q.Options}
+	return &BonusOffer{RoundID: q.ID, Prompt: bonusPrompt(QBonusCount), Options: q.Options,
+		Type: QBonusCount, TypeLabel: typeName(QBonusCount)}
 }
 
 func bonusPrompt(qt string) string {
@@ -1959,7 +1966,8 @@ func (g *Game) buildBonusOtherTitleFor(ctx context.Context, mainRoundID, playerI
 		return nil
 	}
 	g.linkBonus(ctx, q.ID, mainRoundID)
-	return &BonusOffer{RoundID: q.ID, Prompt: prompt, Options: q.Options}
+	return &BonusOffer{RoundID: q.ID, Prompt: prompt, Options: q.Options,
+		Type: QBonusOtherTitle, TypeLabel: typeName(QBonusOtherTitle)}
 }
 
 // buildBonusRequested: the earliest requester of the title.
@@ -1997,7 +2005,8 @@ func (g *Game) buildBonusRequested(ctx context.Context, mainRoundID, playerID, m
 		return nil
 	}
 	g.linkBonus(ctx, q.ID, mainRoundID)
-	return &BonusOffer{RoundID: q.ID, Prompt: bonusPrompt(q.Type), Options: q.Options}
+	return &BonusOffer{RoundID: q.ID, Prompt: bonusPrompt(q.Type), Options: q.Options,
+		Type: q.Type, TypeLabel: typeName(q.Type)}
 }
 
 func (g *Game) roundOptionIDs(ctx context.Context, roundID int) []int {

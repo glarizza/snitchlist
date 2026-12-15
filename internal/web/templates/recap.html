@@ -14,14 +14,6 @@
     .recap-again { display: block; width: 100%; padding: 1rem; font-size: 1.1rem; border-radius: 10px;
                    border: none; background: #e5a00d; color: #000; cursor: pointer; text-align: center;
                    text-decoration: none; margin-top: 0.8rem; }
-    .chip { display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px;
-            font-size: 0.85rem; font-weight: 600; }
-    .chip-who_watched { background: #1d3a24; color: #7ee2a0; }
-    .chip-who_didnt_watch { background: #3a1d1d; color: #ff9a9a; }
-    .chip-which_watched { background: #3a2f14; color: #ffd479; }
-    .chip-who_requested { background: #2b1d3a; color: #c9a0ff; }
-    .chip-head_to_head { background: #14303a; color: #79d4ff; }
-    .chip-bonus_count { background: #14303a; color: #79d4ff; }
     .recap-career { background: #2c2c2e; border-radius: 10px; padding: 0.7rem 0.9rem;
                     margin: 0.7rem 0; font-size: 0.95rem; }
     .recap-career .chips { margin-top: 0.4rem; display: flex; gap: 0.4rem; flex-wrap: wrap; }
@@ -38,6 +30,8 @@
   <p class="recap-matchline">This round: <strong>{{.Points}}</strong> pts ·
     {{.Correct}}/{{.Total}} correct · {{.FirstTry}} first-try · best streak {{.BestStreak}} ·
     {{.Hints}} hints</p>
+  <div class="recap-grid">
+  <div class="recap-col">
   {{if .Types}}
   <h3>By question type</h3>
   <ul class="recap-types">
@@ -50,6 +44,8 @@
     {{end}}
   </ul>
   {{end}}
+  </div>
+  <div class="recap-col">
   {{if .Worst}}
   <p class="recap-note">🎯 All-time, <strong>{{.Worst}}</strong> is your toughest question type.</p>
   {{end}}
@@ -61,5 +57,7 @@
   {{if .Fact}}
   <p class="recap-fact">💡 <strong>Did you know?</strong> {{.Fact}}</p>
   {{end}}
+  </div>
+  </div>
   <button class="recap-again" hx-post="/round/start" hx-target="#game" hx-swap="outerHTML">Play again →</button>
 </div>

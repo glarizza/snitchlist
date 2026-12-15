@@ -1,9 +1,10 @@
-<div id="bonus-card" class="card" style="margin-top:1rem">
+<div id="bonus-card" class="card {{if .Correct}}reveal-correct{{else}}reveal-wrong{{end}}" style="margin-top:1rem">
+  <p class="question-chip"><span class="chip chip-{{.Type}}">{{.TypeLabel}}</span></p>
   {{if .Correct}}
-    <h3 class="correct">🎉 Correct!</h3>
+    <h3 class="correct"><span class="verdict-emoji">🎉</span> Correct!</h3>
     <p>🎁 Bonus: <strong>+{{.Points}} pts</strong></p>
   {{else}}
-    <h3 class="wrong">❌ Not quite.</h3>
+    <h3 class="wrong"><span class="verdict-emoji">❌</span> Not quite.</h3>
     <p>🎁 Bonus: no points this time.</p>
   {{end}}
   <p>It was <strong>{{joinNames .AnswerNames}}</strong>.</p>

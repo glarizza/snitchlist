@@ -1,7 +1,8 @@
 <div id="game" class="card">
   <style>
-    /* Head-to-head: two title cards face off, left vs right (owner: the
-       horizontal shape is the point — it reads as a matchup at a glance).
+    /* Head-to-head: two title cards face off, left vs right (design
+       decision 20261214: the horizontal shape is the point — it reads as a
+       matchup at a glance).
        Stacks on narrow screens so phones keep readable posters. */
     .matchup { display: flex; gap: 0.8rem; margin-top: 0.8rem; align-items: stretch; }
     .matchup-card { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column;
@@ -17,6 +18,7 @@
     .matchup-card .about-btn { margin-top: 0.5rem; align-self: center; }
     @media (max-width: 560px) { .matchup { flex-direction: column; } }
   </style>
+  <p class="question-chip"><span class="chip chip-{{.Type}}">{{.TypeLabel}}</span></p>
   <p style="color:#7ee787;font-weight:700;font-size:1.05rem;margin:0.6rem 0;">⚔️ {{.Prompt}}</p>
   <div id="options" class="options matchup">
     {{range .Options}}

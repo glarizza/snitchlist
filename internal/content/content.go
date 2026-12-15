@@ -109,13 +109,17 @@ func TypeName(slug string) string {
 	case "which_watched":
 		return "Which?"
 	case "who_requested":
-		return "Requested?" // owner 20261214: Seerr's word is "request"
+		return "Requested?" // design decision 20261214: Seerr's word is "request"
 	case "head_to_head":
 		return "Matchup?"
 	case "bonus_count":
 		return "How many?"
 	case "bonus_other_requested":
 		return "Other requests?"
+	case "bonus_other_title":
+		return "Other titles?"
+	case "bonus_other_watcher":
+		return "Other watchers?"
 	default:
 		return slug
 	}

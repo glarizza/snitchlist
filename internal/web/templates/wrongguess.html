@@ -18,11 +18,14 @@
   <h3 class="wrong">❌ Not quite.</h3>
   <p class="meta">{{.AttemptsLeft}} guess{{if gt .AttemptsLeft 1}}es{{end}} left — try again!
     (fewer points if you get it)</p>
-  <div id="options" class="options">
-    {{range .Options}}
+  <p class="question-chip"><span class="chip chip-{{.Type}}">{{.TypeLabel}}</span></p>
+  <div id="options">
+    <div class="options">
+      {{range .Options}}
       <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"
               hx-vals='{"guess_id": {{.ID}}}'>{{if eq .Kind "media"}}{{.DisplayName}}{{if .Year}} ({{.Year}}){{end}}{{else}}{{.DisplayName}}{{end}}</button>
-    {{end}}
+      {{end}}
+    </div>
     {{template "hint-buttons" .}}
   </div>
 </div>

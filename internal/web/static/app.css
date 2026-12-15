@@ -1,0 +1,62 @@
+/* SnitchList shared presentation: chips, reveal state cues, responsive
+   layout. Loaded AFTER each page's inline <style> so these rules win ties
+   without rewriting per-template styles. Mobile layout is unchanged from
+   before this sheet existed; every rule below is additive and gated behind
+   a min-width query where it changes geometry. */
+
+/* --- question-type chips (player-facing names; slug stays internal) --- */
+.chip {
+  display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px;
+  font-size: 0.75rem; font-weight: 700; letter-spacing: 0.01em;
+}
+.chip-who_watched       { background: #1d3a24; color: #7ee2a0; }
+.chip-who_didnt_watch   { background: #3a1d1d; color: #ff9a9a; }
+.chip-which_watched     { background: #3a2f14; color: #ffd479; }
+.chip-who_requested     { background: #2b1d3a; color: #c9a0ff; }
+.chip-head_to_head      { background: #14303a; color: #79d4ff; }
+.chip-bonus_count       { background: #14303a; color: #79d4ff; }
+.chip-bonus_other_watcher { background: #1d3a24; color: #7ee2a0; }
+.chip-bonus_other_title   { background: #3a2f14; color: #ffd479; }
+.chip-bonus_other_requested { background: #2b1d3a; color: #c9a0ff; }
+.question-chip { margin: 0 0 0.4rem 0; }
+
+/* --- reveal state cues: lightness polarity first, hue as reinforcement.
+   Correct lights up; wrong sinks toward the page background. The two washes
+   differ ~19x in relative luminance, so the verdict survives grayscale and
+   red-green colorblindness; icon and words carry it independently. --- */
+.reveal-correct { background: #2f6b3f; border: 3px solid #3fb950; }
+.reveal-wrong   { background: #171012; border: 3px solid #f85149; }
+.reveal-correct h3.correct { color: #7ee2a0; }
+.reveal-wrong   h3.wrong   { color: #ff9a9a; }
+.verdict-emoji {
+  font-size: 2.2rem; line-height: 1; vertical-align: middle;
+  margin-right: 0.35rem;
+}
+
+/* Nested bonus card inside a washed reveal: a tinted shade of the wash,
+   never an opaque black box on green (playtest 20261214). */
+#game.reveal-correct #bonus-card,
+#game.reveal-wrong #bonus-card {
+  background: rgba(0, 0, 0, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+/* --- responsive: two breakpoints, no more (spec 20261214 R4) --- */
+@media (min-width: 60rem) {
+  .play-wrap { max-width: 44rem; }
+  .wrap-wide { max-width: 60rem; }
+  /* recap: types breakdown beside the notes, not stacked under them */
+  .recap-grid {
+    display: grid; grid-template-columns: 1fr 1fr;
+    gap: 1.2rem; align-items: start;
+  }
+}
+@media (min-width: 40rem) {
+  /* options two-up when there is room; phones keep the single column */
+  .options { grid-template-columns: 1fr 1fr; }
+  /* reveal: poster left, facts right */
+  .reveal-card .reveal-cols {
+    display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
+    gap: 0 1.2rem; align-items: start;
+  }
+}

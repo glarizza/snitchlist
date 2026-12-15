@@ -1,12 +1,14 @@
 <div id="game" class="card">
-  <p>🕵️ <strong>{{.FeaturedName}}</strong> has been watching things…</p>
+  <p class="question-chip"><span class="chip chip-{{.Type}}">{{.TypeLabel}}</span></p>
   <p style="color:#7ee787;font-weight:700;font-size:1.05rem;margin:0.6rem 0;">✅ {{.Prompt}}</p>
   {{template "media-legend" .}}
-  <div id="options" class="options">
-    {{range .Options}}
+  <div id="options">
+    <div class="options">
+      {{range .Options}}
       <button class="opt" hx-post="/round/{{$.RoundID}}/guess" hx-target="#game" hx-swap="outerHTML"
               hx-vals='{"guess_id": {{.ID}}}'>{{.DisplayName}}{{if .Year}} ({{.Year}}){{end}}</button>
-    {{end}}
+      {{end}}
+    </div>
     {{template "hint-buttons" .}}
   </div>
 </div>
