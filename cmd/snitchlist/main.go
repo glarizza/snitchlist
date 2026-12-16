@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/glarizza/snitchlist/internal/config"
 	"github.com/glarizza/snitchlist/internal/game"
+	"github.com/glarizza/snitchlist/internal/logfile"
 	"github.com/glarizza/snitchlist/internal/plexauth"
 	"github.com/glarizza/snitchlist/internal/privacy"
 	"github.com/glarizza/snitchlist/internal/seerr"
@@ -76,6 +78,18 @@ func run() error {
 		return fmt.Errorf("LOG_LEVEL: %w", err)
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+	// Durable copy (spec 20261215): stdout keeps feeding docker and the
+	// operations console; an append-only file under LOG_DIR keeps history
+	// across deploys. Opt-in; failure degrades to stdout-only.
+	if cfg.LogDir != "" {
+		if f, err := logfile.Open(cfg.LogDir); err != nil {
+			log.Warn("log file sink disabled; logging to stdout only", "error", err)
+		} else {
+			defer f.Close()
+			log = slog.New(slog.NewJSONHandler(io.MultiWriter(os.Stdout, f), &slog.HandlerOptions{Level: logLevel}))
+			log.Info("log file sink active", "path", filepath.Join(cfg.LogDir, logfile.Name))
+		}
+	}
 	// First line out the door is always the build identity (version, commit,
 	// branch, mode) — the ops trail for "what is actually deployed".
 	log.Info(version.Short())
