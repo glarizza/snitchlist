@@ -69,6 +69,16 @@ func (s *Syncer) metaThrottle() time.Duration {
 	return s.MetaThrottle
 }
 
+// Backoff for metadata that can never resolve: after metaFailCap consecutive
+// failures an id goes quiet — the sync stops fetching and warning about it —
+// and probes once every metaProbeEvery in case the id becomes resolvable
+// upstream. Probe failures log at debug so quiet ids stay quiet, while a
+// successful probe still backfills the title and resets the counter.
+const (
+	metaFailCap    = 3
+	metaProbeEvery = 7 * 24 * time.Hour
+)
+
 // RunOnce performs one full sync pass. Data changes are applied in a single
 // transaction so a mid-pass failure leaves the previous state intact.
 // Metadata fetching happens after the transaction and is best-effort.
@@ -350,6 +360,12 @@ func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
 	ts := now.Format(time.RFC3339Nano)
 	updated := 0
 	for i, r := range stale {
+		failures, lastFail := s.metaFailures(ctx, r.tmdbID, r.mediaType)
+		if failures >= metaFailCap && !probeDue(lastFail, now) {
+			s.logger().Debug("metadata fetch skipped; id repeatedly unresolvable",
+				"tmdbId", r.tmdbID, "type", r.mediaType, "failures", failures)
+			continue
+		}
 		if i > 0 {
 			select {
 			case <-ctx.Done():
@@ -359,10 +375,17 @@ func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
 		}
 		title, year, poster, overview, credits, genres, err := s.fetchMeta(ctx, r.tmdbID, r.mediaType)
 		if err != nil {
-			s.logger().Warn("metadata fetch failed; will retry next sync",
-				"tmdbId", r.tmdbID, "type", r.mediaType, "error", err)
+			n := s.recordMetaFailure(ctx, r.tmdbID, r.mediaType, now)
+			if n > metaFailCap {
+				s.logger().Debug("metadata fetch failed; retries capped, probing weekly",
+					"tmdbId", r.tmdbID, "type", r.mediaType, "error", err)
+			} else {
+				s.logger().Warn("metadata fetch failed; will retry next sync",
+					"tmdbId", r.tmdbID, "type", r.mediaType, "error", err)
+			}
 			continue
 		}
+		s.clearMetaFailure(ctx, r.tmdbID, r.mediaType)
 		// NULL means "not processed"; empty string means "processed, nothing
 		// there" — only NULL triggers a refetch, so legitimately-empty fields
 		// don't cause an endless refetch loop.
@@ -379,6 +402,64 @@ func (s *Syncer) refreshMetadata(ctx context.Context, now time.Time) int {
 		s.logger().Info("metadata refreshed", "count", updated)
 	}
 	return updated
+}
+
+// probeDue reports whether a capped id is eligible for its weekly retry.
+// A missing timestamp counts as due: better one extra probe than a title
+// that never backfills.
+func probeDue(lastFail time.Time, now time.Time) bool {
+	return lastFail.IsZero() || now.Sub(lastFail) > metaProbeEvery
+}
+
+// metaFailures returns the consecutive-failure count and last-failure time
+// recorded for a TMDB id; zero values when nothing has been recorded.
+func (s *Syncer) metaFailures(ctx context.Context, tmdbID int, mediaType string) (int, time.Time) {
+	var n int
+	var last string
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT failures, COALESCE(last_failure_at, '') FROM media_meta_failures
+		  WHERE tmdb_id = ? AND media_type = ?`, tmdbID, mediaType).Scan(&n, &last)
+	if err != nil {
+		return 0, time.Time{}
+	}
+	t, _ := time.Parse(time.RFC3339, last)
+	return n, t
+}
+
+// recordMetaFailure bumps the consecutive-failure count and returns the new
+// total. Bookkeeping problems are treated as capped: quieter than hammering.
+func (s *Syncer) recordMetaFailure(ctx context.Context, tmdbID int, mediaType string, now time.Time) int {
+	ts := now.UTC().Format(time.RFC3339)
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO media_meta_failures (tmdb_id, media_type, failures, last_failure_at)
+		VALUES (?, ?, 1, ?)
+		ON CONFLICT(tmdb_id, media_type) DO UPDATE SET
+		  failures = failures + 1,
+		  last_failure_at = excluded.last_failure_at`,
+		tmdbID, mediaType, ts)
+	if err != nil {
+		s.logger().Error("record metadata failure", "error", err, "tmdbId", tmdbID)
+		return metaFailCap
+	}
+	var n int
+	err = s.DB.QueryRowContext(ctx,
+		`SELECT failures FROM media_meta_failures WHERE tmdb_id = ? AND media_type = ?`,
+		tmdbID, mediaType).Scan(&n)
+	if err != nil {
+		return metaFailCap
+	}
+	return n
+}
+
+// clearMetaFailure forgets the failure history after a successful fetch, so
+// a later transient blip starts counting from zero again.
+func (s *Syncer) clearMetaFailure(ctx context.Context, tmdbID int, mediaType string) {
+	_, err := s.DB.ExecContext(ctx,
+		`DELETE FROM media_meta_failures WHERE tmdb_id = ? AND media_type = ?`,
+		tmdbID, mediaType)
+	if err != nil {
+		s.logger().Error("clear metadata failure", "error", err, "tmdbId", tmdbID)
+	}
 }
 
 // storedCredits is the JSON shape saved in media.credits.

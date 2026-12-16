@@ -1190,7 +1190,12 @@ func (g *Game) optionsByIDs(ctx context.Context, kind string, ids []int, anchorU
 							parts = append(parts, fmt.Sprintf("+%d", len(seasons)-3))
 							break
 						}
-						parts = append(parts, fmt.Sprintf("S%d", s))
+						if s < 0 {
+							// specials season: upstream's word, not "Season 0"
+							parts = append(parts, "Specials")
+						} else {
+							parts = append(parts, fmt.Sprintf("S%d", s))
+						}
 					}
 					o.DisplayName += " · " + strings.Join(parts, ", ")
 				}
