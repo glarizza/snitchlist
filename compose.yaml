@@ -22,7 +22,10 @@ services:
       # semantics — D3's "local volume, never NFS" still holds. Inspect
       # with: docker run --rm -v snitchlist_snitchlist-data:/data alpine ls /data
       - snitchlist-data:/data
-      - snitchlist-logs:/logs
+      # Durable log copy (spec 20261215): host bind so the file is visible
+      # on the dev machine without docker. Writable by the runtime user
+      # (uid 65532) via the directory mode; the house uses a named volume.
+      - ${HOME}/snitchlist-logs:/logs
     restart: unless-stopped
     logging:
       # Forensic retention cap (spec ai-specs/20261214-forensic-logging-and-
@@ -61,4 +64,3 @@ services:
 
 volumes:
   snitchlist-data:
-  snitchlist-logs:

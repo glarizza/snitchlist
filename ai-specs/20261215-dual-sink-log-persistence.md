@@ -75,6 +75,10 @@ the retained copy cannot drift.
 - **D4 — failure degrades to stdout-only.** The app's job is the game.
 - **D5 — the file is a copy of stdout, not a separate stream.** One handler,
   one MultiWriter; identical lines in both sinks.
+- **D6 — the mount type follows the audience.** Local dev binds a
+  host-visible directory (`~/snitchlist-logs`) so the file can be watched
+  without docker; the house uses a named volume, which needs no host-side
+  permissions and is grepped via the established docker-run pattern.
 
 ## Files to touch
 
@@ -89,13 +93,15 @@ the retained copy cannot drift.
 - `cmd/snitchlist/main.go`: when `LogDir` is set, wrap the existing handler
   over `io.MultiWriter(os.Stdout, file)`; on open failure warn and continue
   stdout-only; record the file path in the startup identity line's vicinity.
-- Repo `compose.yaml`: named volume `snitchlist-logs:/logs` plus
-  `LOG_DIR: /logs` in an explicit environment block. A host bind mount was
-  considered and rejected: the container runs as uid 65532, and a
-  host-owned directory (either machine's) would deny it writes without a
-  chmod 777 or a sudo chown; a named volume inherits the ownership the image
-  prepares for `/logs`, needs no host-side permission dance, and survives
-  deploys and reboots. Grepping follows the established `/data` pattern:
+- Repo `compose.yaml` (local dev): host bind `${HOME}/snitchlist-logs:/logs`
+  plus `LOG_DIR: /logs` in an explicit environment block, so the file is
+  visible on the dev machine without docker — the whole point of the dev
+  loop. The directory is mode 777 so the runtime user (uid 65532) can write
+  on any Docker runtime; on OrbStack the file even maps back to the host
+  user, so it is natively readable and writable. The house keeps the named
+  volume: there is no host viewer to serve there, and a named volume
+  inherits the image's `/logs` ownership without any host-side permission
+  dance. Grepping the house volume follows the established `/data` pattern:
   `docker run --rm -v snitchlist_snitchlist-logs:/logs alpine cat
   /logs/snitchlist.log`.
 - `Dockerfile`: pre-create `/logs` chowned to 65532 so named volumes start
