@@ -4,6 +4,11 @@ services:
       context: . # final (runtime) stage
     image: snitchlist:local
     env_file: .env
+    environment:
+      # Durable log copy (spec 20261215): append-only file on a named
+      # volume; survives deploys and reboots. Stdout keeps feeding docker
+      # logs and the operations console unchanged.
+      LOG_DIR: /logs
     ports:
       # Localhost only: the internet reaches the app through the Cloudflare
       # tunnel (cloudflared dials 127.0.0.1), never directly (M6 hardening).
@@ -17,6 +22,10 @@ services:
       # semantics — D3's "local volume, never NFS" still holds. Inspect
       # with: docker run --rm -v snitchlist_snitchlist-data:/data alpine ls /data
       - snitchlist-data:/data
+      # Durable log copy (spec 20261215): host bind so the file is visible
+      # on the dev machine without docker. Writable by the runtime user
+      # (uid 65532) via the directory mode; the house uses a named volume.
+      - ${HOME}/snitchlist-logs:/logs
     restart: unless-stopped
     logging:
       # Forensic retention cap (spec ai-specs/20261214-forensic-logging-and-

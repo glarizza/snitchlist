@@ -26,7 +26,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-} go build -trimp
       -X github.com/glarizza/snitchlist/internal/version.Build=${BUILD}" \
     -o /out/snitchlist ./cmd/snitchlist
 # Stage the data dir for the runtime stage (distroless has no shell to RUN).
-RUN mkdir -p /staged-data && chown 65532:65532 /staged-data
+# /logs is staged the same way: the durable log copy (spec 20261215).
+RUN mkdir -p /staged-data /logs && chown 65532:65532 /staged-data /logs
 
 # ---- test stage (docker compose run test) ----
 FROM golang:1.26 AS test
@@ -52,6 +53,9 @@ COPY --from=builder /out/snitchlist /app
 # actually create its SQLite file there. --chown is applied by buildkit at
 # copy time (the builder-stage chown does not survive COPY).
 COPY --from=builder --chown=65532:65532 /staged-data /data
+# Durable log copy (spec 20261215): pre-created and owned so a named
+# volume mounted at /logs starts writable by the runtime user.
+COPY --from=builder --chown=65532:65532 /logs/ /logs/
 VOLUME /data
 EXPOSE 8080
 ENV LISTEN_ADDR=:8080 DATA_DIR=/data

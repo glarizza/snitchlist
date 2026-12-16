@@ -21,6 +21,7 @@ type Config struct {
 	DataStartDate time.Time // zero means "all history" (D18)
 	HasStartDate  bool
 	LogLevel      string
+	LogDir        string // empty = file sink disabled (spec 20261215)
 	// HasSeerr / HasTautulli: complete source pairs (spec 20261214 WS2).
 	HasSeerr    bool
 	HasTautulli bool
@@ -96,6 +97,7 @@ func load(getenv func(string) string) (Config, error) {
 	if c.LogLevel == "" {
 		c.LogLevel = "info"
 	}
+	c.LogDir = strings.TrimSpace(getenv("LOG_DIR"))
 
 	if v := strings.TrimSpace(getenv("ADMIN_PLEX_USERNAMES")); v != "" {
 		for _, part := range strings.Split(v, ",") {
