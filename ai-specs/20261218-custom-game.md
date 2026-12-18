@@ -1,7 +1,9 @@
 # Custom Game — Versus Mode
 
 Date: 2026-12-18
-Status: PROPOSED — awaiting owner review
+Status: APPROVED by owner 20261218; freshness approach revised to the pragmatic option B
+during implementation planning (see the CG5/CG6 revisions) — existing presented-set plus
+two targeted gap closures, repeats preferred over exhaustion.
 Builds on: the question-type registry and dealing engine (`internal/game/registry.go`,
 `game.go`); the uniform-type pivot (`20261214-uniform-question-types.md`) and the
 consolidation to seven types (`20261214-question-type-consolidation.md`, extended to
@@ -79,50 +81,55 @@ The data model supports a future timeframe cleanly (`requests.created_at`,
 `user_watched.first_watched_at`/`last_watched_at`), so deferring costs nothing and limits
 nothing later. **Out of scope for v1.**
 
-### CG5 — Custom Game freshness: a rolling "exact same question" lookback
+### CG5 — Custom Game freshness: existing presented-set + two targeted gap closures
 
 The owner's #1 aversion is **the exact same question recurring in recent play** — but
 "exact same" differs by type, and restricting to one type *should* permit some overlap.
-The ruling: Custom Game gets **basic per-type guardrails against the literal repeat, and
-nothing more.** It does not care if you have already seen one *factor* of a question.
 
-**No new freshness table.** The `questions` table already records every question dealt, so
-the guardrail is a query over recent history, not a new record-keeping system. Each
-question's **identity** is derived per type:
+**Revision 20261218 (owner: "start small and iterate").** Tracing the engine surfaced a
+material fact: the existing freshness (`presentedMedia` / `presentedSubquery`, derived
+from ALL of a player's questions) already marks every question's subject — and
+`which_watched` options/answers — as "presented," and every builder prefers unseen titles.
+So a Custom-Game `who_watched` / `which_watched` / `watch_count` / `who_requested` /
+`who_didnt_watch` **already avoids re-dealing a title it just showed**, for free. The
+original design — a rolling K=30 exact-identity lookback threaded through all seven
+builders — would buy little over that and cost a large, risky refactor of the most-tested
+core code, i.e. the "ton of complexity that limits us later on" the owner wants to avoid.
 
-| Type | Identity (what makes it "the same question") |
-|---|---|
-| `who_watched`, `who_didnt_watch`, `who_requested`, `watch_count` | the **title** (`questions.media_id`) |
-| `which_watched`, `what_requested` | **(featured/anchor user, answer title)** — `questions.user_id` + the answer id |
-| `head_to_head` | the **unordered pair** of the two titles (sorted `options`) |
+**The chosen approach (B):** keep the existing presented-set freshness for Custom Game and
+close only the two gaps where it does not already prevent the literal repeat:
 
-The matchup row makes the owner's A/B argument precise: **A-vs-B and B-vs-A are the same
-matchup** (direction is a per-deal coin flip), but A-B, then A-C, then B-C are three
-*different* questions and the guardrail permits all three — it blocks only the literal
-pair. That is the intended leniency.
+- **`head_to_head`** — its two titles live only in `options` and are never marked
+  all-time-presented, so an exact pair (A-vs-B) can recur across matches. Fix: track the
+title pairs already dealt in this player's `head_to_head` questions and skip an exact pair
+when picking a new one. A-vs-B is blocked; A-vs-C and B-vs-C stay allowed — the owner's
+intended leniency (A-vs-B and B-vs-A are the same matchup; the direction is a per-deal
+coin flip). Within-match dedup (`roundSeenUnion`) is unchanged.
+- **`what_requested`** — its answer titles are absent from the presented-marking type
+  list, so an answer can recur. Fix: add `what_requested` to that type list so its answers
+  are tracked and preferred-away-from exactly like `which_watched`'s.
 
-**Window.** The guardrail excludes any identity already present in the player's **most
-recent K Custom-Game questions**, where K is a tunable constant, **default 30** (owner:
-"30 seems a good starting number, with the ability to tune it"). Scope: per player, across
-Custom Games, ordered by deal time, filtered to Custom-Game rounds. K is internal for v1
-(the owner floats a future player-facing toggle; not built now).
+**Repeats over running out (owner bias, 20261218).** When fresh material is exhausted both
+fixes **degrade to repeats, never to a dead end** — the existing builders already top up
+with presented titles, and the matchup pair-picker falls back to an already-dealt pair
+rather than yielding the round. Systemic question *exhaustion* is explicitly **deferred**:
+"spec out and fix on its own IF/WHEN WE HIT THE PROBLEM."
 
-**Advisory, never a dead end.** If every identity a type could deal is inside the
-lookback window, the type yields to the next chosen type via the existing pass-order
-machinery; if nothing at all can be dealt, the engine returns its honest
-`ErrNoRounds` → recap path. The lookback is a preference, not a hard blacklist.
+**Deferred, not rejected:** the tunable rolling K=30 lookback and Classic/Custom
+presented-set separation (CG6). Neither blocks the above; both layer on later if playtest
+shows the need.
 
-**Two dedup layers, kept distinct.** The existing **within-match subject dedup**
-(`roundSeenUnion`) still applies in Custom Game — a subject title is not re-used as a
-*subject* later in the same match. The lookback is the **cross-match** exact-identity
-guard. They stack; neither replaces the other.
-
-### CG6 — Classic Game freshness is unchanged
+### CG6 — Classic freshness unchanged; Custom shares the presented set (for now)
 
 Classic keeps its all-time presented-set freshness exactly as it is (the curated path:
-unseen-first, top up with presented only when the world is exhausted). **Two freshness
-models, one per mode — a feature, not a wart.** Story Mode guides; Versus Mode lets you
-roam with a light touch against literal repeats.
+unseen-first, top up with presented only when the world is exhausted).
+
+**Revision 20261218.** The original design separated the two modes' seen-records ("two
+freshness models, one per mode"). Decision B keeps Custom on the **same** presented-set as
+Classic, so a title seen in one mode is de-prioritized in the other. The owner was only
+half-sold on separation to begin with ("maybe NOT the custom game?"), the practical effect
+is mild, and separating now would mean scoping the shared freshness SQL to Classic rounds —
+more core-code churn for little gain. **Separation is deferred**, not rejected.
 
 ### CG7 — The stats seam: one sentence
 
@@ -153,7 +160,7 @@ step:
 The config columns persist on the round so a Custom match **resumes with its own rules**
 across sessions — `StartRound` is idempotent and reopens the latest match, which can
 outlive a browser session, so the engine reads the chosen types and length from the round,
-not from global env. Achievements and the CG5 lookback reach the mode through
+not from global env. Achievements reach the mode through
 `questions.round_id → rounds.mode`. **No new tables.** The migration is additive and
 numbered per the repo's rules; shipped migrations are never edited.
 
@@ -186,15 +193,16 @@ and immediately end with zero questions.
 - `migrations/0027_custom_game.sql` — additive `rounds.mode` + `custom_types` +
   `round_length` columns, default `'classic'`/NULL (CG8).
 - `internal/game/game.go` — Custom-Game dealing path: deal from the chosen set uniformly
-  (no rare gate), apply the CG5 lookback (derive per-type identity from recent Custom
-  questions, exclude matches), honor the per-match round length. Classic path untouched.
+  (no rare gate), honor the per-match round length. Classic path untouched. Plus the two
+  CG5 gap closures: `head_to_head` exact-pair tracking and `what_requested` added to the
+  presented-marking type list.
 - `internal/game/registry.go` — expose the chosen-pool dealing helper if the engine needs
   it; the registry itself is unchanged (types remain data).
 - `internal/game/match.go` — recap/achievement-facing queries gain the CG7 seam where
   required (career/leaderboard count both; achievements filter to classic).
 - `internal/achievements/achievements.go` — every check filters to `rounds.mode = 'classic'` (CG7).
 - `internal/config/config.go` + `cmd/snitchlist/main.go` — wire the Custom-Game setup
-  (chosen types, round length, lookback constant K) through to the engine.
+  (chosen types, round length) through to the engine.
 - `internal/web/game.go`, `internal/web/auth.go` — setup endpoint (validate via CG9, start
   a tagged match), top-of-screen mode chip (CG10), title-screen entries.
 - `internal/web/templates/` — title-screen mode entries + taglines; custom setup card;
@@ -205,13 +213,15 @@ and immediately end with zero questions.
 ## Risks
 
 - **Thin pools under a narrow selection.** A matchup-only or single-rare-type Custom Game
-  can run out of fresh identities fast. Mitigations: the lookback is advisory (fall-through
-  to pass order, then honest `ErrNoRounds` → recap), and CG9 prevents a dead *start*. The
-  owner has explicitly accepted overlap/repeats as the cost of restricting types.
-- **Identity derivation from JSON columns.** `options`/`answer_ids` are JSON; computing a
-  question's identity means parsing them at deal time. This is contained (load recent
-  Custom questions, derive, compare) and pins the *contract* (the identity table above),
-  leaving the internal placement to the implementer.
+  can run out of fresh material fast. Mitigations: freshness tops up with already-presented
+  titles rather than dead-ending (owner bias 20261218: **repeats over running out**), and
+  CG9 prevents a dead *start*. The owner has explicitly accepted overlap/repeats as the
+  cost of restricting types, and deferred systemic exhaustion handling ("IF/WHEN WE HIT
+  THE PROBLEM").
+- **Pair/identity derivation from JSON columns.** `head_to_head` pairs live in `options`
+  (JSON); skipping an exact pair means parsing past `head_to_head` options at deal time.
+  Contained (a small query + parse). The `what_requested` fix is a type-list addition to
+  the existing presented-marking SQL.
 - **Achievement-filter drift.** Every achievement check must carry the classic filter; a
   missed one re-opens a farming hole. Mitigated by a test that asserts no achievement query
   counts Custom-Game questions (below).
@@ -225,10 +235,11 @@ and immediately end with zero questions.
 - `make test` (vet + race) and `make vuln` green, per the repo's pre-commit rule.
 - **Dealing:** Custom Game deals only from the chosen set; every chosen type is reachable;
   the rare gate is provably absent (a rare-only selection deals rare types every slot).
-- **Lookback:** over seeded deals, an identity inside the last-K window is not re-dealt
-  while one outside it is; the matchup unordered-pair rule holds (A-B blocked, A-C and B-C
-  allowed, B-vs-A treated as the same pair as A-B); when all identities are inside the
-  window the type falls through rather than dead-ending.
+- **Repeat guardrails (CG5 option B):** the existing presented-set already prevents a
+  subject-title repeat for the everyday types (pinned by a test); a dealt `head_to_head`
+  exact pair is not re-dealt while A-C / B-C still are, and B-vs-A counts as the same pair
+  as A-B; `what_requested` answers are marked presented and preferred-away-from; and when
+  fresh material is exhausted both degrade to repeats rather than dead-ending.
 - **Stats seam:** leaderboard, per-type ratios, career totals, and career best-streak count
   Custom-Game questions; **no achievement** counts a Custom-Game question (assert across
   all achievement checks, including the hint-free one that matchup-only would farm).
