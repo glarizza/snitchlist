@@ -589,6 +589,20 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 		return Question{}, ErrRoundComplete
 	}
 
+	// Custom Game (spec 20261218-custom-game, CG2): the match carries its own
+	// config. Deal only from the chosen types, with no rare gate — explicit
+	// selection replaces the probability curation. Classic falls through.
+	var mode string
+	var customTypes sql.NullString
+	if err := g.DB.QueryRowContext(ctx,
+		`SELECT mode, custom_types FROM rounds WHERE id = ?`, roundID).
+		Scan(&mode, &customTypes); err != nil {
+		return Question{}, err
+	}
+	if mode == "custom" {
+		return g.dealCustom(ctx, playerID, roundID, customTypes.String)
+	}
+
 	watchAvailable, rareAvailable := []string{}, []string{}
 	counts := map[string]int{}
 	rows, err := g.DB.QueryContext(ctx, `
@@ -652,6 +666,62 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 			if !errors.Is(err, ErrNoRounds) && !errors.Is(err, ErrTooFewOptions) {
 				return Question{}, err
 			}
+		}
+	}
+	return Question{}, ErrNoRounds
+}
+
+// dealCustom serves the next question of a Custom-Game match: drawn ONLY
+// from the match's chosen types (spec 20261218-custom-game, CG2), least-used
+// first for variety, with NO rare gate. The CG5 exact-repeat lookback is
+// layered on top in a later pass; this is the chosen-pool dealing path.
+func (g *Game) dealCustom(ctx context.Context, playerID, roundID int, typesJSON string) (Question, error) {
+	var types []string
+	if err := json.Unmarshal([]byte(typesJSON), &types); err != nil || len(types) == 0 {
+		return Question{}, ErrNoRounds
+	}
+	counts := map[string]int{}
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT question_type, count(*) FROM questions
+		WHERE player_id = ? AND answered_at IS NOT NULL
+		GROUP BY question_type`, playerID)
+	if err != nil {
+		return Question{}, err
+	}
+	for rows.Next() {
+		var qt string
+		var n int
+		if err := rows.Scan(&qt, &n); err == nil {
+			counts[qt] = n
+		}
+	}
+	rows.Close()
+	available := []string{}
+	for _, qt := range types {
+		if g.structureAvailable(ctx, qt) {
+			available = append(available, qt)
+		}
+	}
+	if len(available) == 0 {
+		return Question{}, ErrNoRounds
+	}
+	// Least-used first, random tie-break — the same mix weighting as Classic,
+	// applied to the chosen pool (spec 20261218-custom-game CG2).
+	g.rand().Shuffle(len(available), func(i, j int) {
+		available[i], available[j] = available[j], available[i]
+	})
+	sort.SliceStable(available, func(i, j int) bool {
+		return counts[available[i]] < counts[available[j]]
+	})
+	for _, qt := range available {
+		q, err := g.buildQuestion(ctx, qt, playerID, roundID)
+		if err == nil {
+			return q, nil
+		}
+		// Builder-failure fallback: a type that runs dry right now yields to
+		// the next chosen type instead of failing the deal.
+		if !errors.Is(err, ErrNoRounds) && !errors.Is(err, ErrTooFewOptions) {
+			return Question{}, err
 		}
 	}
 	return Question{}, ErrNoRounds
