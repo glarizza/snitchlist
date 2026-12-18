@@ -227,10 +227,10 @@ func (g *Game) presentedMedia(ctx context.Context, playerID int) (map[int]bool, 
 			WHERE player_id = ? AND media_id IS NOT NULL
 			UNION ALL
 			SELECT je.value FROM questions r, json_each(r.options) je
-			WHERE r.player_id = ? AND r.question_type IN ('which_watched','bonus_other_title')
+			WHERE r.player_id = ? AND r.question_type IN ('which_watched','bonus_other_title','what_requested')
 			UNION ALL
 			SELECT ja.value FROM questions r, json_each(r.answer_ids) ja
-			WHERE r.player_id = ? AND r.question_type IN ('which_watched','bonus_other_title')
+			WHERE r.player_id = ? AND r.question_type IN ('which_watched','bonus_other_title','what_requested')
 		)`, playerID, playerID, playerID)
 	if err != nil {
 		return nil, err
@@ -252,7 +252,7 @@ const presentedSubquery = `EXISTS (
 	SELECT 1 FROM questions r2
 	WHERE r2.player_id = ?
 	  AND (r2.media_id = m.id
-	       OR (r2.question_type IN ('which_watched','bonus_other_title')
+	       OR (r2.question_type IN ('which_watched','bonus_other_title','what_requested')
 	           AND (EXISTS (SELECT 1 FROM json_each(r2.options) je WHERE je.value = m.id)
 	                OR EXISTS (SELECT 1 FROM json_each(r2.answer_ids) ja WHERE ja.value = m.id)))))`
 
@@ -1676,6 +1676,7 @@ func (g *Game) buildWhatRequestedFor(ctx context.Context, roundID, playerID, anc
 
 func (g *Game) buildHeadToHead(ctx context.Context, playerID, roundID int) (Question, error) {
 	seen := g.seenMediaThisRound(ctx, playerID, roundID)
+	dealt := g.dealtMatchupPairs(ctx, playerID)
 	counts := g.watcherCounts(ctx)
 	var cands []int
 	for _, id := range g.titledMedia(ctx) {
@@ -1685,12 +1686,19 @@ func (g *Game) buildHeadToHead(ctx context.Context, playerID, roundID int) (Ques
 		cands = append(cands, id)
 	}
 	g.rand().Shuffle(len(cands), func(i, j int) { cands[i], cands[j] = cands[j], cands[i] })
+	// Prefer a pair not already dealt in any head_to_head (spec
+	// 20261218-custom-game CG5): A-vs-B is blocked, but A-vs-C / B-vs-C stay
+	// open — the owner's intended leniency. Only when NO fresh pair exists do we
+	// fall back to an already-dealt one: owner bias 20261218, repeats over
+	// running out of questions.
+	var fbA, fbB int
+	haveFallback := false
 	for _, a := range cands {
 		ca, okA := counts[a]
 		if !okA {
 			ca = 0
 		}
-		var partners []int
+		var partners, fresh []int
 		for _, b := range cands {
 			if b == a || seen[b] {
 				continue
@@ -1705,26 +1713,77 @@ func (g *Game) buildHeadToHead(ctx context.Context, playerID, roundID int) (Ques
 			}
 			if d >= matchupWindowMin && d <= matchupWindowMax {
 				partners = append(partners, b)
+				if !dealt[matchupPairKey(a, b)] {
+					fresh = append(fresh, b)
+				}
 			}
 		}
-		if len(partners) == 0 {
-			continue
+		if len(fresh) > 0 {
+			return g.dealMatchup(ctx, playerID, roundID, a, fresh[g.rand().Intn(len(fresh))], counts)
 		}
-		b := partners[g.rand().Intn(len(partners))]
-		cb := counts[b]
-		ca2 := ca
-		more := g.rand().Intn(2) == 0
-		var answerID int
-		if (more && ca2 > cb) || (!more && ca2 < cb) {
-			answerID = a
-		} else {
-			answerID = b
+		if len(partners) > 0 && !haveFallback {
+			fbA, fbB, haveFallback = a, partners[g.rand().Intn(len(partners))], true
 		}
-		opts := []int{a, b}
-		g.rand().Shuffle(len(opts), func(i, j int) { opts[i], opts[j] = opts[j], opts[i] })
-		return g.insertQuestion(ctx, playerID, QHeadToHead, 0, 0, opts, []int{answerID}, roundID)
+	}
+	if haveFallback {
+		return g.dealMatchup(ctx, playerID, roundID, fbA, fbB, counts)
 	}
 	return Question{}, ErrNoRounds
+}
+
+// dealMatchup renders one head_to_head question for the pair (a, b): direction
+// is a per-deal coin flip, the answer is whichever title the prompt asks for
+// (MORE or FEWER watchers), and the two options are shuffled.
+func (g *Game) dealMatchup(ctx context.Context, playerID, roundID, a, b int, counts map[int]int) (Question, error) {
+	ca := counts[a]
+	cb := counts[b]
+	more := g.rand().Intn(2) == 0
+	var answerID int
+	if (more && ca > cb) || (!more && ca < cb) {
+		answerID = a
+	} else {
+		answerID = b
+	}
+	opts := []int{a, b}
+	g.rand().Shuffle(len(opts), func(i, j int) { opts[i], opts[j] = opts[j], opts[i] })
+	return g.insertQuestion(ctx, playerID, QHeadToHead, 0, 0, opts, []int{answerID}, roundID)
+}
+
+// matchupPairKey is the canonical unordered key for a title pair, so A-vs-B and
+// B-vs-A — and the same pair from any earlier match — collide on one key.
+func matchupPairKey(a, b int) string {
+	if a > b {
+		a, b = b, a
+	}
+	return strconv.Itoa(a) + "|" + strconv.Itoa(b)
+}
+
+// dealtMatchupPairs returns the unordered title pairs already presented in this
+// player's head_to_head questions (all modes — Classic and Custom share the
+// presented history, spec 20261218-custom-game CG5/CG6), so a new matchup does
+// not re-deal the exact same two titles. Within-match dedup is separate, via
+// seenMediaThisRound.
+func (g *Game) dealtMatchupPairs(ctx context.Context, playerID int) map[string]bool {
+	out := map[string]bool{}
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT options FROM questions
+		WHERE player_id = ? AND question_type = 'head_to_head'`, playerID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var blob string
+		if rows.Scan(&blob) != nil {
+			continue
+		}
+		var ids []int
+		if json.Unmarshal([]byte(blob), &ids) != nil || len(ids) != 2 {
+			continue
+		}
+		out[matchupPairKey(ids[0], ids[1])] = true
+	}
+	return out
 }
 
 // buildWatchCountFor: "how many people watched this?" — the count type.

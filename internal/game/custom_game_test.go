@@ -7,6 +7,7 @@ package game
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -168,5 +169,168 @@ func TestClassicRoundLengthUnaffected(t *testing.T) {
 	}
 	if r.Target != 5 {
 		t.Errorf("classic recap Target = %d, want 5", r.Target)
+	}
+}
+
+// ---------------------------------------------------------------- CG5 gap closures ----
+
+// TestMatchupPairKeyUnordered pins that A-vs-B and B-vs-A collide on one key.
+func TestMatchupPairKeyUnordered(t *testing.T) {
+	if matchupPairKey(5, 3) != matchupPairKey(3, 5) {
+		t.Errorf("pair key not unordered")
+	}
+	if got := matchupPairKey(5, 3); got != "3|5" {
+		t.Errorf("matchupPairKey(5,3) = %q, want %q", got, "3|5")
+	}
+}
+
+// TestDealtMatchupPairsTracksDealt pins that a dealt head_to_head pair is
+// recorded so the next deal can avoid it.
+func TestDealtMatchupPairsTracksDealt(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db)
+	if _, err := g.StartCustomRound(ctx, 1, []string{QHeadToHead}, 1); err != nil {
+		t.Fatal(err)
+	}
+	q, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := matchupPairKey(q.Options[0].ID, q.Options[1].ID)
+	if !g.dealtMatchupPairs(ctx, 1)[pair] {
+		t.Errorf("dealtMatchupPairs missing the just-dealt pair %s", pair)
+	}
+}
+
+// TestHeadToHeadAvoidsExactPairAcrossMatches pins the CG5 gap closure: an exact
+// pair dealt in one match is not re-dealt in a later one (A-C / B-C remain open).
+func TestHeadToHeadAvoidsExactPairAcrossMatches(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	if _, err := g.StartCustomRound(ctx, 1, []string{QHeadToHead}, 1); err != nil {
+		t.Fatal(err)
+	}
+	q1, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair1 := matchupPairKey(q1.Options[0].ID, q1.Options[1].ID)
+	if _, err := g.SubmitGuess(ctx, q1.ID, 1, q1.AnswerIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := g.StartCustomRound(ctx, 1, []string{QHeadToHead}, 1); err != nil {
+		t.Fatal(err)
+	}
+	q2, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair2 := matchupPairKey(q2.Options[0].ID, q2.Options[1].ID)
+	if pair2 == pair1 {
+		t.Errorf("head_to_head re-dealt exact pair %s across matches", pair1)
+	}
+}
+
+// seedMinimalMatchupWorld creates the smallest world with a matchup: two titled
+// movies whose watcher counts differ by exactly 1 (3 and 2), so there is exactly
+// one valid head_to_head pair. Used to pin the repeats-over-exhaustion fallback.
+func seedMinimalMatchupWorld(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for u := 1; u <= 3; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-01-01T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at) VALUES
+		(101, 901, 'movie', 'Title A', 2020, '2026-01-01T00:00:00Z'),
+		(102, 902, 'movie', 'Title B', 2020, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	watched := []struct{ user, media int }{
+		{1, 101}, {2, 101}, {3, 101}, // movie 101: 3 watchers
+		{1, 102}, {2, 102},           // movie 102: 2 watchers
+	}
+	for _, w := range watched {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (?, ?, 0, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			w.user, w.media); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestHeadToHeadFallsBackToRepeatWhenAllPairsDealt pins the owner bias
+// (20261218): when no fresh pair exists, head_to_head deals an already-dealt
+// pair rather than running out (ErrNoRounds).
+func TestHeadToHeadFallsBackToRepeatWhenAllPairsDealt(t *testing.T) {
+	db := testDB(t)
+	seedMinimalMatchupWorld(t, db)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	if _, err := g.StartCustomRound(ctx, 1, []string{QHeadToHead}, 1); err != nil {
+		t.Fatal(err)
+	}
+	q1, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatalf("first matchup: %v", err)
+	}
+	pair1 := matchupPairKey(q1.Options[0].ID, q1.Options[1].ID)
+	if _, err := g.SubmitGuess(ctx, q1.ID, 1, q1.AnswerIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := g.StartCustomRound(ctx, 1, []string{QHeadToHead}, 1); err != nil {
+		t.Fatal(err)
+	}
+	q2, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatalf("second matchup should fall back to a repeat, got: %v", err)
+	}
+	pair2 := matchupPairKey(q2.Options[0].ID, q2.Options[1].ID)
+	if pair2 != pair1 {
+		t.Errorf("expected fallback repeat of %s, got %s", pair1, pair2)
+	}
+}
+
+// TestWhatRequestedAnswerMarkedPresented pins the other CG5 gap closure: a
+// what_requested answer is added to the presented set so it is tracked and
+// preferred-away-from like which_watched's.
+func TestWhatRequestedAnswerMarkedPresented(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 4, 6) // users 1-4, movies 1-6, no watch facts
+	seedRequests(t, db, []struct{ media, requester int }{
+		{1, 1}, {2, 1}, {3, 1}, {4, 1}, // user 1 requests movies 1-4
+	})
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	roundID, err := g.StartRound(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := g.buildWhatRequestedFor(ctx, roundID, 1, 1, 0) // anchor = user 1
+	if err != nil {
+		t.Fatalf("buildWhatRequestedFor: %v", err)
+	}
+	if q.Type != QWhatRequested {
+		t.Fatalf("type = %q, want what_requested", q.Type)
+	}
+	presented, err := g.presentedMedia(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ans := range q.AnswerIDs {
+		if !presented[ans] {
+			t.Errorf("what_requested answer %d not marked presented", ans)
+		}
 	}
 }
