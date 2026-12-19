@@ -87,13 +87,16 @@ func Count(ctx context.Context, db *sql.DB, playerID int) int {
 
 // ------------------------------------------------------------------ checks ---
 
+// CG7 (spec 20261218-custom-game): every badge is earned in Classic Game
+// only. Each check excludes questions whose round is mode='custom'; legacy
+// questions with no round (round_id NULL) are Classic and still count.
 func checkPerfectRound(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT COUNT(*),
 		       COALESCE(SUM(CASE WHEN correct = 1 AND attempts = 1 THEN 1 ELSE 0 END), 0)
 		FROM questions
 		WHERE player_id = ? AND answered_at IS NOT NULL
-		  AND round_id IN (SELECT id FROM rounds WHERE player_id = ? AND ended_at IS NOT NULL)
+		  AND round_id IN (SELECT id FROM rounds WHERE player_id = ? AND ended_at IS NOT NULL AND mode = 'classic')
 		GROUP BY round_id
 		HAVING COUNT(*) >= 3`, playerID, playerID)
 	if err != nil {
@@ -127,6 +130,7 @@ func checkStreakLegend(ctx context.Context, db *sql.DB, playerID int) (bool, str
 	rows, err := db.QueryContext(ctx, `
 		SELECT correct, attempts FROM questions
 		WHERE player_id = ? AND answered_at IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM rounds rr WHERE rr.id = round_id AND rr.mode = 'custom')
 		ORDER BY created_at, id`, playerID)
 	if err != nil {
 		return false, ""
@@ -159,7 +163,8 @@ func checkTypeAccuracy(ctx context.Context, db *sql.DB, playerID int, mediaType,
 		SELECT COUNT(*), COALESCE(SUM(CASE WHEN r.correct = 1 THEN 1 ELSE 0 END), 0)
 		FROM questions r JOIN media m ON m.id = r.media_id
 		WHERE r.player_id = ? AND r.answered_at IS NOT NULL
-		  AND m.media_type = ?`, playerID, mediaType).Scan(&n, &correct)
+		  AND m.media_type = ?
+		  AND NOT EXISTS (SELECT 1 FROM rounds rr WHERE rr.id = r.round_id AND rr.mode = 'custom')`, playerID, mediaType).Scan(&n, &correct)
 	if err != nil || n == 0 {
 		return false, fmt.Sprintf("no %s questions played yet", label)
 	}
@@ -177,6 +182,7 @@ func checkPurist(ctx context.Context, db *sql.DB, playerID int) (bool, string) {
 			SELECT round_id FROM questions
 			WHERE player_id = ? AND answered_at IS NOT NULL
 			  AND round_id IS NOT NULL
+			  AND NOT EXISTS (SELECT 1 FROM rounds rr WHERE rr.id = round_id AND rr.mode = 'custom')
 			GROUP BY round_id
 			HAVING COALESCE(SUM(hint_used), 0) = 0
 		)`, playerID).Scan(&n)
@@ -197,7 +203,7 @@ func checkRareSet(ctx context.Context, db *sql.DB, playerID int) (bool, string) 
 		SELECT COUNT(*) FROM questions
 		WHERE player_id = ? AND correct = 1
 		  AND question_type IN ('who_requested','what_requested',
-		                        'watch_count')`, playerID).Scan(&n)
+		                        'watch_count') AND NOT EXISTS (SELECT 1 FROM rounds rr WHERE rr.id = round_id AND rr.mode = 'custom')`, playerID).Scan(&n)
 	if err != nil {
 		return false, ""
 	}
@@ -215,7 +221,8 @@ func checkNightOwl(ctx context.Context, db *sql.DB, playerID int) (bool, string)
 		      FROM user_watched WHERE first_watched_at IS NOT NULL
 		      GROUP BY media_id) uw ON uw.media_id = r.media_id
 		WHERE r.player_id = ? AND r.correct = 1 AND r.answered_at IS NOT NULL
-		  AND CAST(substr(uw.fw, 12, 2) AS INTEGER) < 5`, playerID).Scan(&n)
+		  AND CAST(substr(uw.fw, 12, 2) AS INTEGER) < 5
+		  AND NOT EXISTS (SELECT 1 FROM rounds rr WHERE rr.id = r.round_id AND rr.mode = 'custom')`, playerID).Scan(&n)
 	if err != nil {
 		return false, ""
 	}
@@ -231,7 +238,8 @@ func checkSpeedReader(ctx context.Context, db *sql.DB, playerID int) (bool, stri
 	err := db.QueryRowContext(ctx, `
 		SELECT AVG(strftime('%s', answered_at) - strftime('%s', created_at)), COUNT(*)
 		FROM questions
-		WHERE player_id = ? AND answered_at IS NOT NULL`,
+		WHERE player_id = ? AND answered_at IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM rounds rr WHERE rr.id = round_id AND rr.mode = 'custom')`,
 		playerID).Scan(&avg, &n)
 	if err != nil || n == 0 || !avg.Valid {
 		return false, "no finished rounds yet"
