@@ -46,4 +46,23 @@
       e.preventDefault();
     }
   });
+
+  // Custom-Game setup card: toggle between the mode menu and the setup form.
+  // Event delegation (not getElementById at load) because app.js runs in <head>
+  // before the body is parsed (CSP keeps this external).
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (t.closest("#custom-open")) {
+      var menu = document.getElementById("mode-menu");
+      var setup = document.getElementById("custom-setup");
+      if (menu) menu.hidden = true;
+      if (setup) setup.hidden = false;
+    } else if (t.closest("#custom-back")) {
+      var menu2 = document.getElementById("mode-menu");
+      var setup2 = document.getElementById("custom-setup");
+      if (setup2) setup2.hidden = true;
+      if (menu2) menu2.hidden = false;
+    }
+  });
 })();

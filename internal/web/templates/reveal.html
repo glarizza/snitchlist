@@ -1,4 +1,5 @@
 <div id="game" class="card reveal-card {{if .Correct}}reveal-correct{{else}}reveal-wrong{{end}}">
+{{template "mode-chip" .}}
   <div class="reveal-wrap{{if .HasMedia}} reveal-cols{{end}}">
     <div class="reveal-media">
       {{if .HasMedia}}

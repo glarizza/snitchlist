@@ -18,6 +18,34 @@
 .chip-what_requested   { background: #2b1d3a; color: #c9a0ff; }
 .question-chip { margin: 0 0 0.4rem 0; }
 
+/* --- mode chip: which game you're in (spec 20261218-custom-game, CG10) --- */
+.mode-chip-line    { margin: 0 0 0.5rem 0; }
+.chip-mode         { background: #333; color: #aaa; }
+.chip-mode-custom  { background: #16324a; color: #8fd4ff; }
+
+/* --- title-screen mode entries + Custom-Game setup card --- */
+.setup-title { margin: 0 0 0.2rem; font-size: 1.15rem; }
+.setup-hint  { color: #999; font-size: 0.85rem; margin: 0 0 0.9rem; }
+.setup-types { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+.setup-type  { display: inline-flex; align-items: center; cursor: pointer; }
+/* Visually hidden but focusable — the chip is the visual toggle. */
+.setup-type input {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+.setup-type .chip { opacity: 0.35; }
+.setup-type input:checked + .chip { opacity: 1; box-shadow: 0 0 0 2px currentColor; }
+.setup-length { margin-bottom: 1rem; }
+.setup-length label { display: block; color: #999; font-size: 0.85rem; margin-bottom: 0.3rem; }
+.setup-length input {
+  width: 5rem; padding: 0.4rem 0.5rem; border-radius: 8px;
+  border: 1px solid #444; background: #2c2c2e; color: #eee; font-size: 1rem;
+}
+.setup-actions { display: flex; gap: 0.6rem; align-items: stretch; }
+.setup-actions .mode.primary { flex: 1; }
+.mode.ghost { background: none; border: 1px solid #444; color: #999; }
+.setup-error { color: #ff9a9a; }
+
 /* --- state cues: the border carries the verdict (playtest 20261214:
    lean into the border colour, not a painted panel). A faint wash stays
    behind it so the two states still separate by lightness in grayscale and

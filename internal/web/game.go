@@ -43,6 +43,7 @@ func (a *App) handlePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	a.render(w, r, "play.html", map[string]any{
 		"CSRFToken": sess.CSRFToken,
+		"Types":     customGameTypeOptions(),
 	})
 }
 
@@ -116,6 +117,98 @@ func (a *App) handleRoundStart(w http.ResponseWriter, r *http.Request) {
 	a.handleRound(w, r)
 }
 
+// typeOption is one question-type selector in the Custom-Game setup card.
+type typeOption struct {
+	Slug  string
+	Label string
+}
+
+// customGameTypeSlugs lists the seven question types — everyday first, then
+// rare — in the order the setup card shows them.
+func customGameTypeSlugs() []string {
+	slugs := append([]string{}, game.WatchTypes()...)
+	return append(slugs, game.RareTypes()...)
+}
+
+// customGameTypeOptions pairs each question-type slug with its player-facing
+// label for the Custom-Game setup card.
+func customGameTypeOptions() []typeOption {
+	slugs := customGameTypeSlugs()
+	out := make([]typeOption, 0, len(slugs))
+	for _, s := range slugs {
+		out = append(out, typeOption{Slug: s, Label: content.TypeName(s)})
+	}
+	return out
+}
+
+// handleCustomRoundStart begins a Custom-Game match from the setup card:
+// validate the selection, run the CG9 start guard, start the tagged match,
+// and deal its first question (spec 20261218-custom-game).
+func (a *App) handleCustomRoundStart(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	if f, err := a.loadFlags(sess); err == nil && a.blockedForOptOut(w, r, f) {
+		return
+	}
+	if !a.roundLimiter.allow(sess.UserID) {
+		a.Log.Warn("rate limited: custom round start", "user", sess.UserID)
+		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
+		return
+	}
+	// htmx carries CSRF in a header, so the session middleware leaves the body
+	// unparsed; parse it here so the multi-value "types" field is readable
+	// (PostFormValue would lazily parse but yields only the first value).
+	_ = r.ParseForm()
+	valid := make(map[string]bool, 7)
+	for _, s := range customGameTypeSlugs() {
+		valid[s] = true
+	}
+	var types []string
+	for _, t := range r.PostForm["types"] {
+		if !valid[t] {
+			a.renderCustomSetupError(w, r, "That question type isn't one of ours — go back and try again.")
+			return
+		}
+		types = append(types, t)
+	}
+	if len(types) == 0 {
+		a.renderCustomSetupError(w, r, "Pick at least one question type to play.")
+		return
+	}
+	roundLength := 5 // default when the field is left blank
+	if v := r.PostFormValue("round_length"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			a.renderCustomSetupError(w, r, "Round length must be a number.")
+			return
+		}
+		roundLength = n
+	}
+	if roundLength < 3 || roundLength > 30 {
+		a.renderCustomSetupError(w, r, "Round length must be between 3 and 30.")
+		return
+	}
+	// CG9 start guard: never begin a match none of whose chosen types can be dealt.
+	if !a.Game.AnyTypeAvailable(r.Context(), types) {
+		a.renderCustomSetupError(w, r, "None of those question types have any material yet. Try different types, or play Classic Game.")
+		return
+	}
+	if _, err := a.Game.StartCustomRound(r.Context(), sess.UserID, types, roundLength); err != nil {
+		a.Log.Error("start custom match", "error", err, "user", sess.UserID)
+		http.Error(w, "could not start a match", http.StatusInternalServerError)
+		return
+	}
+	// Delegate to the normal round path for dealing + rendering.
+	a.handleRound(w, r)
+}
+
+// renderCustomSetupError returns a friendly validation message in place of the
+// question area — the CG9 "never a dead start" feedback.
+func (a *App) renderCustomSetupError(w http.ResponseWriter, r *http.Request, msg string) {
+	a.renderFragment(w, "custom-error.html", map[string]any{
+		"Message": msg,
+	})
+}
+
 // roundView is the client-safe projection of a question. It deliberately has
 // NO answer field (D13): the correct option is indistinguishable from the
 // decoys until the guess is submitted.
@@ -123,6 +216,7 @@ type roundView struct {
 	RoundID   int
 	Type      string
 	TypeLabel string // player-facing question-type name for the chip
+	Mode      string // "classic" | "custom" — the CG10 mode chip
 	Kind      string // "players" | "titles"
 	Prompt    string
 	// Negative marks the inverted question ("who DIDN'T watch…") so the
@@ -142,7 +236,7 @@ type roundView struct {
 }
 
 func (a *App) buildRoundView(r *http.Request, q game.Question) roundView {
-	v := roundView{RoundID: q.ID, Type: q.Type, TypeLabel: content.TypeName(q.Type), Options: q.Options}
+	v := roundView{RoundID: q.ID, Type: q.Type, TypeLabel: content.TypeName(q.Type), Mode: a.Game.RoundMode(r.Context(), q.ID), Options: q.Options}
 	switch q.Type {
 	case game.QWhoWatched:
 		v.Kind, v.Prompt = "players", "Who watched this?"
@@ -227,6 +321,7 @@ type hintView struct {
 	RoundID   int
 	Type      string
 	TypeLabel string
+	Mode      string // "classic" | "custom" — the CG10 mode chip
 	Options   []game.Option
 	// Media header (populated for the wrong-guess retry fragment so the
 	// content and synopsis survive the swap — playtest, 2026-12-11).
@@ -391,6 +486,7 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		view := hintView{
 			RoundID: roundID, Options: reveal.Remaining,
 			Type: qt, TypeLabel: content.TypeName(qt),
+			Mode:            a.Game.RoundMode(r.Context(), roundID),
 			AttemptsLeft:    reveal.AttemptsLeft,
 			ShowFifty:       !fifty && len(reveal.Remaining) > 2 && game.FiftyHintOK(qt),
 			ShowFingerprint: !fp && game.FingerprintHintOK(qt),
@@ -404,7 +500,7 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 		"correct", reveal.Reveal.Correct, "points", reveal.Reveal.Points, "streak", reveal.Reveal.Streak)
 	qt, _ := a.Game.QuestionType(r.Context(), roundID)
 	a.renderFragment(w, "reveal.html", revealView{Reveal: reveal.Reveal, RoundID: roundID,
-		Type: qt, TypeLabel: content.TypeName(qt)})
+		Type: qt, TypeLabel: content.TypeName(qt), Mode: a.Game.RoundMode(r.Context(), roundID)})
 }
 
 // revealView is the client-safe projection of a reveal.
@@ -413,6 +509,7 @@ type revealView struct {
 	RoundID   int
 	Type      string
 	TypeLabel string
+	Mode      string // "classic" | "custom" — the CG10 mode chip
 }
 
 func (a *App) renderFragment(w http.ResponseWriter, name string, data any) {

@@ -1,4 +1,5 @@
 <div id="game" class="card">
+{{template "mode-chip" .}}
   {{if .HasMedia}}
     {{if .PosterPath}}
       <img class="poster" src="https://image.tmdb.org/t/p/w500{{.PosterPath}}" alt="" loading="lazy">

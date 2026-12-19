@@ -479,6 +479,19 @@ func (g *Game) unwatchedTitlesBy(ctx context.Context, userID int, limit int,
 
 // structureAvailable reports whether a main question type can fire on the
 // current pool.
+// AnyTypeAvailable reports whether at least one of the given question types
+// currently has dealable material. This is the CG9 Custom-Game start guard
+// (spec 20261218-custom-game): a custom match is never begun when none of
+// the chosen types could be dealt.
+func (g *Game) AnyTypeAvailable(ctx context.Context, types []string) bool {
+	for _, qt := range types {
+		if g.structureAvailable(ctx, qt) {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *Game) structureAvailable(ctx context.Context, qt string) bool {
 	switch qt {
 	case QWhoWatched:
@@ -2047,6 +2060,21 @@ func (g *Game) QuestionType(ctx context.Context, roundID int) (string, error) {
 	err := g.DB.QueryRowContext(ctx,
 		`SELECT question_type FROM questions WHERE id = ?`, roundID).Scan(&qt)
 	return qt, err
+}
+
+// RoundMode returns the game mode ('classic' or 'custom') of the match the
+// given question belongs to — the CG10 mode chip's source of truth (spec
+// 20261218-custom-game). Legacy questions with no round are Classic.
+func (g *Game) RoundMode(ctx context.Context, questionID int) string {
+	var mode string
+	_ = g.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(r.mode, 'classic')
+		FROM questions q LEFT JOIN rounds r ON q.round_id = r.id
+		WHERE q.id = ?`, questionID).Scan(&mode)
+	if mode == "" {
+		return "classic"
+	}
+	return mode
 }
 
 // UseFingerprint applies the watch-native hint: "this person also watched…".

@@ -41,11 +41,34 @@
   <div class="wrap play-wrap">
     <p><a href="/" style="color:inherit;text-decoration:none">🎬 <strong>SnitchList</strong></a> <span style="float:right;color:#999;font-size:0.9rem">who watched it?</span></p>
     <div class="card" id="start-card">
-      <div class="modes">
-        <button class="mode primary" hx-post="/round" hx-target="#game" hx-swap="outerHTML">
-          ▶ Play <small>One round at a time, whenever you like</small>
+      <div class="modes" id="mode-menu">
+        <button class="mode primary" type="button" hx-post="/round" hx-target="#game" hx-swap="outerHTML">
+          ▶ Classic Game <small>The guided path. SnitchList picks the questions and walks you through your library.</small>
+        </button>
+        <button class="mode" type="button" id="custom-open">
+          🎛 Custom Game <small>Your rules. Pick the question types and the length, and play only what you want.</small>
         </button>
       </div>
+      <form id="custom-setup" hx-post="/round/custom" hx-target="#game" hx-swap="outerHTML" hidden>
+        <h2 class="setup-title">Custom Game</h2>
+        <p class="setup-hint">Everything starts selected — keep the types you like, tap off the rest. Then choose how many questions each round runs.</p>
+        <div class="setup-types">
+          {{range .Types}}
+          <label class="setup-type">
+            <input type="checkbox" name="types" value="{{.Slug}}" checked>
+            <span class="chip chip-{{.Slug}}">{{.Label}}</span>
+          </label>
+          {{end}}
+        </div>
+        <div class="setup-length">
+          <label for="round_length">Questions per round</label>
+          <input type="number" id="round_length" name="round_length" value="5" min="3" max="30" step="1">
+        </div>
+        <div class="setup-actions">
+          <button type="submit" class="mode primary">Start Custom Game</button>
+          <button type="button" class="mode ghost" id="custom-back">← Back</button>
+        </div>
+      </form>
     </div>
     <div id="game"></div>
     <p>
