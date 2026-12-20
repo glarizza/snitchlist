@@ -258,3 +258,55 @@ and immediately end with zero questions.
 One minor bump at the owner's release call: **v0.21.0** carries Custom Game. The
 release-dispatch button and its plain-English release description are the next steps after
 that, per the repo's release policy.
+## Session status & operational notes (appended 2026-12-19, pre-compaction)
+
+_Recorded so a compacted or fresh session can resume without re-deriving state. The CG1–CG10
+decisions above remain the plan of record; this is implementation status + environment facts._
+
+### Custom Game — implemented, committed, verified, NOT pushed
+- Branch `feat/custom-game` (from `main`, VERSION 0.19.2). Commits: `dbc815e` spec ·
+  `b3722cf` migration 0027 · `78e74c7` custom dealing · `c5f7c73` spec rev B ·
+  `dae9a8c` repeat-gap closures · `22330ad` achievements Classic-only ·
+  `61dc8ce` web/UI surface (mode entries, setup card, mode chip, CG9 guard, web tests).
+- Engine + web/UI complete. `make test` (go vet + full `-race`) green; `make vuln` clean.
+- **No push, no PR** — awaiting the owner's local playtest. VERSION → **0.21.0** only at
+  the owner's release call.
+
+### Dev-db corruption + recovery (2026-12-18/19)
+- Local `data/snitchlist.db` was **corrupt** (`integrity_check`: `btreeInitPage … error 11`)
+  and stale at migration **0014**; `SELECT` on `users` failed. Moved aside →
+  `data/snitchlist.db.corrupt-20261218` (kept, untouched).
+- Fresh `data/snitchlist.db` created + migrated through **0027** (verified: the three new
+  `rounds` columns present, `integrity_check: ok`, 0 users).
+- `sqlite3 .recover` pulled **13 of 26** users from the corrupt image into `lost_and_found`;
+  fields decoded + consistency-checked. Full table + a re-application SQL script saved to
+  **`~/ai-markdown/20261218-snitchlist-recovered-user-config.md`** — 11 name overrides,
+  **1 opt-out (Mo / `homoagenda`)**, nobody had `hide_from_leaderboards`.
+- The Plex sync **never overwrites** `display_name_override`/`opted_out` (the UPDATE path in
+  `internal/sync/sync.go` leaves them alone), so once set they persist across every sync.
+  Re-apply the recovered overrides **after the first sync** (script lives in the doc above).
+
+### Deployment reality (2026-12-19) — read before rebuilding anything
+- **localhost:8080 is a Docker container** (`snitchlist-app-1`, image `snitchlist:local`),
+  built **Dec 16** from **`feat/log-persistence` @ 21d965c** (v0.19.2). It is an **old build**
+  and still shows the pre-Custom-Game single-"▶ Play" screen.
+- That container mounts its **own Docker volume** (`snitchlist_snitchlist-data`) for `/data` —
+  **not** the local `data/snitchlist.db`. The corrupt/freshened local db is a *separate* copy
+  from what the Docker app reads/writes.
+- **Open question for the owner:** which db do their name overrides live in — the Docker volume
+  (the likely-active one; healthy for 3 days, so probably safe) or a local run? If Docker, the
+  recovery above was against a stale local copy.
+- **To playtest Custom Game:** rebuild the Docker image from `feat/custom-game` (replaces the
+  log-persistence build; keeps the volume db) **or** run locally from `feat/custom-game`
+  (uses the fresh local db; needs a port other than 8080). Owner to choose.
+
+### Harness note
+- The owner hit pi **`Error: Provider finish_reason: cancelled`** when messaging — most likely
+  the very large session context (~68% of the 400k window) causing a provider cancel/timeout.
+  Remedy: a **fresh session**; all work is committed, so nothing is lost.
+
+### Resume checklist
+1. Owner confirms which db holds their overrides + which playtest route (rebuild Docker vs run local).
+2. After the first Plex sync, apply the recovered-override script (or the owner re-enters; only
+   Mo's opt-out survived recovery).
+3. Owner playtests; at their release call, bump VERSION → 0.21.0 and push/open the PR if desired.
