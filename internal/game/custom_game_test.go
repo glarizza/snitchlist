@@ -109,6 +109,65 @@ func TestStartCustomRoundDoesNotResumeClassic(t *testing.T) {
 	}
 }
 
+// TestNewQuestionDoesNotResurfaceSupersededPending pins the second 2026-12-21
+// bug fix: a question left unanswered in a superseded (ended) match must not
+// be resurfaced by NewQuestion; dealing proceeds into the new open match.
+// (Before the fix the pending lookup was global, so a stale Classic question
+// shadowed every deal into the new Custom match.)
+func TestNewQuestionDoesNotResurfaceSupersededPending(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	// Open a Classic match and deal one question, then leave it unanswered.
+	if _, err := g.StartRound(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	classicQ, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a Custom match: this ends (supersedes) the Classic match.
+	customID, err := g.StartCustomRound(ctx, 1, []string{QHeadToHead}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var classicRoundID int
+	if err := db.QueryRow(`SELECT round_id FROM questions WHERE id = ?`, classicQ.ID).Scan(&classicRoundID); err != nil {
+		t.Fatal(err)
+	}
+	var classicEnded bool
+	if err := db.QueryRow(`SELECT ended_at IS NOT NULL FROM rounds WHERE id = ?`, classicRoundID).Scan(&classicEnded); err != nil {
+		t.Fatal(err)
+	}
+	if !classicEnded {
+		t.Fatalf("classic round %d not ended after custom start", classicRoundID)
+	}
+
+	// Dealing must NOT resurface the pending Classic question; it deals into
+	// the new Custom match from its chosen type.
+	q, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.ID == classicQ.ID {
+		t.Fatalf("NewQuestion resurfaced the superseded pending question %d", classicQ.ID)
+	}
+	var newRoundID int
+	var newType string
+	if err := db.QueryRow(`SELECT round_id, question_type FROM questions WHERE id = ?`, q.ID).Scan(&newRoundID, &newType); err != nil {
+		t.Fatal(err)
+	}
+	if newRoundID != customID {
+		t.Errorf("new question round = %d, want custom round %d", newRoundID, customID)
+	}
+	if newType != QHeadToHead {
+		t.Errorf("new question type = %q, want %q", newType, QHeadToHead)
+	}
+}
+
 // TestCustomGameDealsOnlyChosenType pins CG2: a Custom Game deals ONLY from
 // the chosen set. A who_watched-only game must never deal another type.
 func TestCustomGameDealsOnlyChosenType(t *testing.T) {

@@ -579,11 +579,17 @@ func (g *Game) structureAvailable(ctx context.Context, qt string) bool {
 // in-progress round is re-served as-is (idempotent); otherwise the
 // least-recently-used eligible structure fires.
 func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) {
+	// Re-show this player's pending question (infinite scroll) — but never one
+	// whose match has already ended: a question left unanswered in a
+	// superseded match must not shadow dealing into the new open match
+	// (2026-12-21 bug). Questions with no match (legacy/test rows) stay
+	// eligible, as does a pending question in the still-open match.
 	var existingID int
 	err := g.DB.QueryRowContext(ctx, `
-		SELECT id FROM questions
-		WHERE player_id = ? AND answered_at IS NULL
-		ORDER BY id LIMIT 1`, playerID).Scan(&existingID)
+		SELECT q.id FROM questions q
+		LEFT JOIN rounds r ON q.round_id = r.id
+		WHERE q.player_id = ? AND q.answered_at IS NULL AND r.ended_at IS NULL
+		ORDER BY q.id LIMIT 1`, playerID).Scan(&existingID)
 	if err == nil {
 		return g.loadQuestion(ctx, existingID, playerID)
 	}
