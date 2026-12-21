@@ -19,55 +19,70 @@ var ErrRoundComplete = errors.New("match complete")
 
 // ---------------------------------------------------------------- lifecycle --
 
-// StartRound returns the player's open match, creating one if needed.
-// Idempotent: repeated calls return the same match id.
+// StartRound returns the player's open Classic match, creating one if needed.
+// Idempotent for Classic: an open Classic match is returned as-is. An open
+// match of the OTHER mode is superseded (ended) first, so a player always has
+// at most one active match — otherwise a stale open match of the wrong mode
+// would be resumed when a new game is explicitly started (bug: a Custom start
+// resumed an open Classic match and ignored the chosen config).
 func (g *Game) StartRound(ctx context.Context, playerID int) (int, error) {
-	var id int
-	err := g.DB.QueryRowContext(ctx, `
-		SELECT id FROM rounds
-		WHERE player_id = ? AND ended_at IS NULL
-		ORDER BY id DESC LIMIT 1`, playerID).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
-	}
-	res, err := g.DB.ExecContext(ctx,
-		`INSERT INTO rounds (player_id, started_at) VALUES (?, ?)`,
-		playerID, g.now().Format(time.RFC3339Nano))
-	if err != nil {
-		return 0, err
-	}
-	id64, _ := res.LastInsertId()
-	return int(id64), nil
+	return g.beginMatch(ctx, playerID, "classic", nil, 0)
 }
 
 // StartCustomRound starts (or returns) the player's open match as a CUSTOM
 // game (spec 20261218-custom-game, CG2/CG3/CG8): tagged mode='custom' and
 // carrying the chosen question types and per-match round length so the match
-// resumes with its own rules across sessions. Idempotent like StartRound: an
-// already-open match is returned as-is and the new config is ignored.
+// resumes with its own rules across sessions. Idempotent for Custom: an open
+// Custom match is returned as-is with its stored config. An open Classic match
+// is superseded (ended) rather than resumed.
 func (g *Game) StartCustomRound(ctx context.Context, playerID int, types []string, roundLength int) (int, error) {
-	var id int
-	err := g.DB.QueryRowContext(ctx, `
-		SELECT id FROM rounds
-		WHERE player_id = ? AND ended_at IS NULL
-		ORDER BY id DESC LIMIT 1`, playerID).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
-	}
 	typesJSON, err := json.Marshal(types)
 	if err != nil {
 		return 0, err
 	}
+	typesStr := string(typesJSON)
+	return g.beginMatch(ctx, playerID, "custom", &typesStr, roundLength)
+}
+
+// beginMatch resumes the player's open match when it is already in the
+// requested mode; otherwise it ends any open match of a different mode (keeping
+// exactly one active match) and creates a fresh match in the requested mode.
+// customTypes/roundLength are written only when creating a "custom" match.
+func (g *Game) beginMatch(ctx context.Context, playerID int, mode string, customTypes *string, roundLength int) (int, error) {
+	var id int
+	var openMode string
+	err := g.DB.QueryRowContext(ctx, `
+		SELECT id, COALESCE(mode, 'classic') FROM rounds
+		WHERE player_id = ? AND ended_at IS NULL
+		ORDER BY id DESC LIMIT 1`, playerID).Scan(&id, &openMode)
+	switch {
+	case err == nil:
+		if openMode == mode {
+			return id, nil
+		}
+		// A different-mode match is open: end it so one match stays active.
+		if _, uerr := g.DB.ExecContext(ctx,
+			`UPDATE rounds SET ended_at = ? WHERE id = ? AND ended_at IS NULL`,
+			g.now().Format(time.RFC3339Nano), id); uerr != nil {
+			return 0, uerr
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return 0, err
+	}
+	if mode == "custom" {
+		res, err := g.DB.ExecContext(ctx,
+			`INSERT INTO rounds (player_id, started_at, mode, custom_types, round_length)
+			 VALUES (?, ?, 'custom', ?, ?)`,
+			playerID, g.now().Format(time.RFC3339Nano), *customTypes, roundLength)
+		if err != nil {
+			return 0, err
+		}
+		id64, _ := res.LastInsertId()
+		return int(id64), nil
+	}
 	res, err := g.DB.ExecContext(ctx,
-		`INSERT INTO rounds (player_id, started_at, mode, custom_types, round_length)
-		 VALUES (?, ?, 'custom', ?, ?)`,
-		playerID, g.now().Format(time.RFC3339Nano), string(typesJSON), roundLength)
+		`INSERT INTO rounds (player_id, started_at) VALUES (?, ?)`,
+		playerID, g.now().Format(time.RFC3339Nano))
 	if err != nil {
 		return 0, err
 	}

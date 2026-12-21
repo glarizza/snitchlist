@@ -53,6 +53,62 @@ func TestStartCustomRoundTaggedAndIdempotent(t *testing.T) {
 	}
 }
 
+// TestStartCustomRoundDoesNotResumeClassic pins the 2026-12-21 bug fix: an
+// open Classic match must NOT be resumed by a Custom start. Starting a Custom
+// Game while a Classic match is open ends the Classic match and creates a
+// fresh Custom one, so the player's chosen config is never silently dropped.
+func TestStartCustomRoundDoesNotResumeClassic(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 8, 8)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	// Open a Classic match first.
+	classicID, err := g.StartRound(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var classicMode string
+	if err := db.QueryRow(`SELECT mode FROM rounds WHERE id = ?`, classicID).Scan(&classicMode); err != nil {
+		t.Fatal(err)
+	}
+	if classicMode != "classic" {
+		t.Fatalf("seed round mode = %q, want classic", classicMode)
+	}
+
+	// Starting a Custom Game must NOT resume the open Classic match.
+	customID, err := g.StartCustomRound(ctx, 1, []string{QHeadToHead}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customID == classicID {
+		t.Fatalf("StartCustomRound resumed the open Classic match (%d)", classicID)
+	}
+	var customMode string
+	var customLen int
+	if err := db.QueryRow(`SELECT mode, round_length FROM rounds WHERE id = ?`, customID).Scan(&customMode, &customLen); err != nil {
+		t.Fatal(err)
+	}
+	if customMode != "custom" || customLen != 5 {
+		t.Errorf("new match = mode %q len %d, want custom/5", customMode, customLen)
+	}
+	// The Classic match must now be closed so exactly one match stays active.
+	var ended sql.NullString
+	if err := db.QueryRow(`SELECT ended_at FROM rounds WHERE id = ?`, classicID).Scan(&ended); err != nil {
+		t.Fatal(err)
+	}
+	if !ended.Valid {
+		t.Errorf("open Classic match %d was not ended when Custom started", classicID)
+	}
+	var open int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM rounds WHERE player_id = 1 AND ended_at IS NULL`).Scan(&open); err != nil {
+		t.Fatal(err)
+	}
+	if open != 1 {
+		t.Errorf("open matches = %d, want 1", open)
+	}
+}
+
 // TestCustomGameDealsOnlyChosenType pins CG2: a Custom Game deals ONLY from
 // the chosen set. A who_watched-only game must never deal another type.
 func TestCustomGameDealsOnlyChosenType(t *testing.T) {
