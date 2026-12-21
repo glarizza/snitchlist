@@ -90,6 +90,35 @@ func (g *Game) beginMatch(ctx context.Context, playerID int, mode string, custom
 	return int(id64), nil
 }
 
+// StartAgainMatch starts the match that follows a finished one, continuing the
+// game type the player was last playing (owner requirement, 2026-12-21): a
+// finished Custom match is followed by another Custom match carrying the same
+// chosen types and round length; Classic — or no history at all — starts a
+// Classic match. This is the recap's "Play again" path.
+func (g *Game) StartAgainMatch(ctx context.Context, playerID int) (int, error) {
+	var mode string
+	var customTypes sql.NullString
+	var roundLength sql.NullInt64
+	err := g.DB.QueryRowContext(ctx, `
+		SELECT mode, custom_types, round_length FROM rounds
+		WHERE player_id = ? AND ended_at IS NOT NULL
+		ORDER BY id DESC LIMIT 1`, playerID).Scan(&mode, &customTypes, &roundLength)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if err == nil && mode == "custom" {
+		var types []string
+		if uerr := json.Unmarshal([]byte(customTypes.String), &types); uerr == nil && len(types) > 0 {
+			length := 5
+			if roundLength.Valid && roundLength.Int64 > 0 {
+				length = int(roundLength.Int64)
+			}
+			return g.StartCustomRound(ctx, playerID, types, length)
+		}
+	}
+	return g.StartRound(ctx, playerID)
+}
+
 // DealQuestion is the web layer's single entry point for "give me the next
 // thing to look at". It returns exactly one of:
 //   - a question (open match, or first-ever deal which starts a match), or

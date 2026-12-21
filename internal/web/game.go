@@ -96,8 +96,9 @@ func (a *App) handleRound(w http.ResponseWriter, r *http.Request) {
 	a.renderFragment(w, "round-players.html", view)
 }
 
-// handleRoundStart is the recap's "Play again": start a fresh round and
-// deal its first question immediately (one click, no recap in between).
+// handleRoundStart is the recap's "Play again": start the next match —
+// continuing the game type just played (Custom stays Custom) — and deal its
+// first question immediately (one click, no recap in between).
 func (a *App) handleRoundStart(w http.ResponseWriter, r *http.Request) {
 	sess, _ := sessionFrom(r.Context())
 	if f, err := a.loadFlags(sess); err == nil && a.blockedForOptOut(w, r, f) {
@@ -108,7 +109,7 @@ func (a *App) handleRoundStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
 		return
 	}
-	if _, err := a.Game.StartRound(r.Context(), sess.UserID); err != nil {
+	if _, err := a.Game.StartAgainMatch(r.Context(), sess.UserID); err != nil {
 		a.Log.Error("start match", "error", err, "user", sess.UserID)
 		http.Error(w, "could not start a match", http.StatusInternalServerError)
 		return

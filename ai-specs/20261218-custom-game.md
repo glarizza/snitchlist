@@ -310,3 +310,28 @@ decisions above remain the plan of record; this is implementation status + envir
 2. After the first Plex sync, apply the recovered-override script (or the owner re-enters; only
    Mo's opt-out survived recovery).
 3. Owner playtests; at their release call, bump VERSION → 0.21.0 and push/open the PR if desired.
+
+### CG11 — "Play again" resumes the game type you were playing (added 2026-12-21)
+
+The recap's **Play again** continues the **same game type** as the match that
+just finished, rather than always dropping the player back into Classic:
+- A finished **Custom** match is followed by another Custom match carrying the
+  **same chosen types and round length** (`StartAgainMatch` re-reads the last
+  finished round's `mode` / `custom_types` / `round_length`).
+- A finished **Classic** match — or a player with no history — starts Classic.
+
+Rationale (owner, 2026-12-21): finishing a Custom matchup game and having
+"Play again" open a Classic game broke the flow; the mode you were playing is
+the mode you continue. Tracked here so the behaviour is intentional. Pinned by
+`TestStartAgainMatchResumesGameType`.
+
+Two dealing bugs surfaced in the first Custom playtest, fixed the same day
+(both pinned in `internal/game/custom_game_test.go`):
+- **Custom start resumed an open Classic match** — `StartRound`/`StartCustomRound`
+  resumed *any* open match, so a stale open Classic round was handed back on a
+  Custom start. Resume is now mode-aware (`beginMatch`); a different-mode open
+  match is ended so one match stays active.
+- **A pending question in an ended match shadowed every deal** — `NewQuestion`'s
+  pending re-show was global, so an unanswered question in a superseded match was
+  resurfaced instead of dealing into the new match. The re-show now skips
+  questions whose match has ended.

@@ -168,6 +168,48 @@ func TestNewQuestionDoesNotResurfaceSupersededPending(t *testing.T) {
 	}
 }
 
+// TestStartAgainMatchResumesGameType pins the owner requirement (2026-12-21):
+// the recap's "Play again" continues the game type just played. A finished
+// Custom match is followed by another Custom match carrying the same chosen
+// types and length; a player with no history gets Classic.
+func TestStartAgainMatchResumesGameType(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 8, 8)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	// Player 1 has a FINISHED Custom match (head_to_head, length 4).
+	if _, err := db.Exec(`INSERT INTO rounds (player_id, started_at, ended_at, mode, custom_types, round_length)
+		VALUES (1, '2026-12-20T00:00:00Z', '2026-12-20T01:00:00Z', 'custom', '["head_to_head"]', 4)`); err != nil {
+		t.Fatal(err)
+	}
+	id, err := g.StartAgainMatch(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mode, types string
+	var length int
+	if err := db.QueryRow(`SELECT mode, custom_types, round_length FROM rounds WHERE id = ?`, id).Scan(&mode, &types, &length); err != nil {
+		t.Fatal(err)
+	}
+	if mode != "custom" || length != 4 || types != `["head_to_head"]` {
+		t.Errorf("StartAgainMatch after custom = mode %q len %d types %s, want custom/4/[head_to_head]", mode, length, types)
+	}
+
+	// Player 2 has no history → StartAgainMatch starts a Classic match.
+	id2, err := g.StartAgainMatch(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mode2 string
+	if err := db.QueryRow(`SELECT mode FROM rounds WHERE id = ?`, id2).Scan(&mode2); err != nil {
+		t.Fatal(err)
+	}
+	if mode2 != "classic" {
+		t.Errorf("StartAgainMatch with no history = mode %q, want classic", mode2)
+	}
+}
+
 // TestCustomGameDealsOnlyChosenType pins CG2: a Custom Game deals ONLY from
 // the chosen set. A who_watched-only game must never deal another type.
 func TestCustomGameDealsOnlyChosenType(t *testing.T) {
