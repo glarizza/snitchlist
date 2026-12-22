@@ -1,7 +1,7 @@
 # Seen-Set Uniqueness (type + namevar) — with the Bundled Watch-Count Answer Fix
 
 **Date:** 2026-12-21
-**Status:** Design proposed · **awaiting decisions on the open questions in §6** · **NOT implemented**
+**Status:** Decisions recorded (§9) · implementing in two commits · **watch-count fix in progress**
 **Branch:** `feat/custom-game`
 **Related specs:**
 - `20261221-watch-count-answer-mismatch.md` — the watch-count deep-dive (full code trace, DB evidence, the two failing tests). This spec **bundles** that fix with the uniqueness refactor and supersedes its standalone implementation plan; the deep-dive remains the record of the diagnosis.
@@ -417,5 +417,40 @@ make vuln          # govulncheck — must be clean
 
 ---
 
-*Prepared 2026-12-21. A fresh agent should be able to implement §7 end-to-end once the
-§6 decisions are recorded. Do not begin implementation until the owner has answered §6.*
+## §9 — Decisions recorded (2026-12-21)
+
+The owner answered §6 the same day. Recorded here (append-only; the §6 text above is
+preserved as written):
+
+- **Q1 — `head_to_head` namevar:** a **composite namevar = the unordered pair of the two
+  content ids.** Order must not matter (A-vs-B ≡ B-vs-A); a different second title is a
+  different composite. *This matches machinery that already exists:* `matchupPairKey`
+  (game.go:1757) builds the canonical unordered pair key, and `dealtMatchupPairs`
+  (game.go:1769) already de-dupes presented pairs (all-time, per player). The per-round
+  seen-set refactor should **reuse `matchupPairKey`** rather than invent a new key.
+- **User-centric types (`which_watched`, `what_requested`) — composite namevar = the user
+  plus the set of correct-answer ids.** A lone user would allow only one question per
+  user, so the answer set joins it. Same user + same answer-set = the same question
+  (blocked); if even one correct answer differs, it is a different question (allowed).
+  Verified shape: `which_watched` deals **up to two** correct answers
+  (`answerTitles := pickFrom(fresh, 2, …)`, game.go:1003) plus decoys; `what_requested`
+  deals **one** (`[]int{answer}`). Implementation note: the answer is decided *during*
+  building, so the seen-check is build-then-test-then-reroll, degrading to repeats if the
+  (user, answer-set) space is exhausted — the same "never a dead end" bias.
+- **Q4 — all-time freshness: scoped out.** Not touched by this change. If it ever becomes
+  a problem, the agreed fallback is a "previous 30 questions" freshness window, not
+  type-awareness of the all-time set.
+- **Q7 — 0-watcher titles as the named subject: allowed.** The bucket design intends
+  0-count questions; the old `pickCountMedia` ≥1-watcher gate does not apply to the
+  named subject after the fix.
+- **Q8 — commits: two separate commits** (watch-count fix first, then seen-set
+  uniqueness), landing together on the branch.
+- **Not explicitly answered — proceeding with the §6 recommendation; correct if wrong:**
+  Q2 (option-titles are seen only for their own type, i.e. they do not cross-block),
+  Q5 (the soft cross-player weighting at game.go:926 stays out of scope), Q6 (watch-count
+  uses the minimal A1 patch).
+
+---
+
+*Prepared 2026-12-21; decisions recorded the same day. Implementation proceeds in two
+commits per §7 — watch-count fix first, then seen-set uniqueness.*
