@@ -210,6 +210,45 @@ func TestStartAgainMatchResumesGameType(t *testing.T) {
 	}
 }
 
+// TestCustomGameDealsUniformlyNotLeastUsed pins the 2026-12-21 odds fix: a
+// Custom Game deals uniformly among the chosen types, NOT least-used-first.
+// who_watched is given a heavy all-time history; a least-used-first rule would
+// shut it out in favor of head_to_head, but uniform dealing must still surface
+// it (owner requirement: two chosen types means ~50/50).
+func TestCustomGameDealsUniformlyNotLeastUsed(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	// 40 answered who_watched questions = a heavy all-time history for that type.
+	for i := 0; i < 40; i++ {
+		if _, err := db.Exec(`
+			INSERT INTO questions (player_id, question_type, options, answer_ids, attempts, created_at, answered_at)
+			VALUES (1, 'who_watched', '[]', '[]', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := g.StartCustomRound(ctx, 1, []string{QWhoWatched, QHeadToHead}, 16); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for i := 0; i < 16; i++ {
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			break // material exhausted / round complete
+		}
+		counts[q.Type]++
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+	}
+	if counts[QWhoWatched] == 0 {
+		t.Errorf("who_watched (40 all-time answers) was shut out; dealt %v — custom dealing should be uniform, not least-used-first", counts)
+	}
+}
+
 // TestCustomGameDealsOnlyChosenType pins CG2: a Custom Game deals ONLY from
 // the chosen set. A who_watched-only game must never deal another type.
 func TestCustomGameDealsOnlyChosenType(t *testing.T) {
@@ -412,7 +451,7 @@ func seedMinimalMatchupWorld(t *testing.T, db *sql.DB) {
 	}
 	watched := []struct{ user, media int }{
 		{1, 101}, {2, 101}, {3, 101}, // movie 101: 3 watchers
-		{1, 102}, {2, 102},           // movie 102: 2 watchers
+		{1, 102}, {2, 102}, // movie 102: 2 watchers
 	}
 	for _, w := range watched {
 		if _, err := db.Exec(`INSERT INTO user_watched

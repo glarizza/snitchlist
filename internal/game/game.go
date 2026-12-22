@@ -691,30 +691,15 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 }
 
 // dealCustom serves the next question of a Custom-Game match: drawn ONLY
-// from the match's chosen types (spec 20261218-custom-game, CG2), least-used
-// first for variety, with NO rare gate. The CG5 exact-repeat lookback is
-// layered on top in a later pass; this is the chosen-pool dealing path.
+// from the match's chosen types (spec 20261218-custom-game, CG2), with NO
+// rare gate. Each chosen type is equally likely per deal (uniform-random,
+// owner requirement 2026-12-21); Classic keeps its least-used-first mix
+// weighting. This is the chosen-pool dealing path.
 func (g *Game) dealCustom(ctx context.Context, playerID, roundID int, typesJSON string) (Question, error) {
 	var types []string
 	if err := json.Unmarshal([]byte(typesJSON), &types); err != nil || len(types) == 0 {
 		return Question{}, ErrNoRounds
 	}
-	counts := map[string]int{}
-	rows, err := g.DB.QueryContext(ctx, `
-		SELECT question_type, count(*) FROM questions
-		WHERE player_id = ? AND answered_at IS NOT NULL
-		GROUP BY question_type`, playerID)
-	if err != nil {
-		return Question{}, err
-	}
-	for rows.Next() {
-		var qt string
-		var n int
-		if err := rows.Scan(&qt, &n); err == nil {
-			counts[qt] = n
-		}
-	}
-	rows.Close()
 	available := []string{}
 	for _, qt := range types {
 		if g.structureAvailable(ctx, qt) {
@@ -724,13 +709,13 @@ func (g *Game) dealCustom(ctx context.Context, playerID, roundID int, typesJSON 
 	if len(available) == 0 {
 		return Question{}, ErrNoRounds
 	}
-	// Least-used first, random tie-break — the same mix weighting as Classic,
-	// applied to the chosen pool (spec 20261218-custom-game CG2).
+	// Uniform-random among the chosen types (owner requirement, 2026-12-21):
+	// each chosen type is equally likely per deal — ~50/50 for two. Classic
+	// keeps its least-used-first mix weighting; Custom does not, because the
+	// player explicitly chose the pool. A type whose builder runs dry yields to
+	// the next at random rather than failing the deal.
 	g.rand().Shuffle(len(available), func(i, j int) {
 		available[i], available[j] = available[j], available[i]
-	})
-	sort.SliceStable(available, func(i, j int) bool {
-		return counts[available[i]] < counts[available[j]]
 	})
 	for _, qt := range available {
 		q, err := g.buildQuestion(ctx, qt, playerID, roundID)
