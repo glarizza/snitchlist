@@ -1800,16 +1800,31 @@ func (g *Game) buildWatchCountFor(ctx context.Context, playerID, roundID, mainMe
 	seen := g.seenMediaThisRound(ctx, playerID, roundID)
 	delete(seen, mainMediaID) // the main's own title is excluded below anyway
 	counts := g.watcherCounts(ctx)
+	titled := g.titledMedia(ctx)
 	byBucket := map[int][]int{}
 	var all []int
-	for _, id := range g.titledMedia(ctx) {
-		if seen[id] || id == mainMediaID {
-			continue
+	buildPool := func(excludeSeen bool) {
+		byBucket = map[int][]int{}
+		all = nil
+		for _, id := range titled {
+			if id == mainMediaID {
+				continue
+			}
+			if excludeSeen && seen[id] {
+				continue
+			}
+			n := counts[id]
+			b := countBucket(n)
+			byBucket[b] = append(byBucket[b], id)
+			all = append(all, id)
 		}
-		n := counts[id]
-		b := countBucket(n)
-		byBucket[b] = append(byBucket[b], id)
-		all = append(all, id)
+	}
+	buildPool(true) // fresh (unseen) titles first
+	if len(all) == 0 {
+		// Design decision 20261221: repeat content rather than run dry, to keep
+		// the game moving. Once the fresh pool is exhausted, seen titles are
+		// fair game — a repeat beats an early-ending round.
+		buildPool(false)
 	}
 	if len(all) == 0 {
 		return Question{}, ErrNoRounds

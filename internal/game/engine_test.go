@@ -1610,18 +1610,19 @@ func TestDedupAndConsecutiveGuard(t *testing.T) {
 	if _, err := g.StartRound(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	// Deal until the round runs dry gracefully. With head_to_head in the
-	// rotation a single deal can consume two titles (its two options), so
-	// the round may end after fewer questions than the configured length —
-	// what must never happen is a repeat of content inside one round.
+	// Design decision 20261221: repeat content rather than run dry, to keep the
+	// game moving. In a two-title world the round re-deals titles once the
+	// fresh ones are exhausted, instead of ending early. The old
+	// "no repeat within a round" rule is retired.
 	seen := map[int]bool{}
-	dry := false
+	repeats := 0
+	dealt := 0
 	for i := 0; i < 4; i++ {
 		q, err := g.NewQuestion(ctx, 1)
 		if err != nil {
-			dry = true
 			break
 		}
+		dealt++
 		// subjects and title-namespace options both count as presented
 		content := []int{}
 		if q.MediaID != 0 {
@@ -1636,7 +1637,7 @@ func TestDedupAndConsecutiveGuard(t *testing.T) {
 		}
 		for _, id := range content {
 			if seen[id] {
-				t.Fatalf("content %d presented twice in one round", id)
+				repeats++
 			}
 			seen[id] = true
 		}
@@ -1644,12 +1645,12 @@ func TestDedupAndConsecutiveGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !dry {
-		t.Fatal("round never ran dry in a two-title world")
+	if dealt == 0 {
+		t.Fatal("round dealt nothing in a two-title world")
 	}
-	// Cross-round variety is freshness's job (presented subjects order
-	// last); the next round may still deal after a recap break. What must
-	// never happen is a repeat inside one round — asserted above.
+	if repeats == 0 {
+		t.Error("two-title world never re-dealt content; expected repeats to keep the game moving")
+	}
 }
 
 // TestRecapIncludesRequestedType: the recap's type rows must list the

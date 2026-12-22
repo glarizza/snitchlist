@@ -473,6 +473,21 @@ Two deliberate deviations from the §7.2 plan:
 `TestWatchCountAnswerMatchesItsTitle` through the Custom-Game deal path.
 `make test` + `make vuln` green.
 
+### Design reversal — repeat content rather than run dry (same session)
+
+Playtest direction reversed the no-repeat decision: the engine should **repeat
+content rather than run dry**, to keep the game moving. The degrade-to-repeats
+fallback is therefore **restored** in `buildWatchCountFor` — when the unseen pool
+exhausts, it re-deals seen titles instead of returning `ErrNoRounds`. This
+supersedes the earlier "revert the degrade" note above.
+
+`TestDedupAndConsecutiveGuard` (which asserted the round runs dry with no repeat
+in a two-title world) was **reshaped** to assert the opposite: the round re-deals
+content and never runs dry. `TestCountBonusBucketWeights` keeps its isolation
+(each dealt question is deleted so its 300 deals hit a fresh pool) — that
+isolation is still correct because it tests bucket *weights*, not the repeat
+behaviour. `make test` + `make vuln` green.
+
 **Chunk 2 (seen-set uniqueness, type + namevar) — not started.**
 
 ---
