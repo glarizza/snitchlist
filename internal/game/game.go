@@ -1883,7 +1883,12 @@ func (g *Game) buildWatchCountFor(ctx context.Context, playerID, roundID, mainMe
 			answer = append(answer, id)
 		}
 	}
-	q, err := g.insertQuestion(ctx, playerID, QWatchCount, mainMediaID, 0, opts, answer, roundID)
+	// The question's subject is the bucket-picked title (titleID) — the very
+	// title whose watcher count is the answer — so the prompt (built from
+	// q.MediaID) and the answer name the same title. Tagging it with
+	// mainMediaID instead named a different title than the one counted
+	// (playtest feedback 20261221).
+	q, err := g.insertQuestion(ctx, playerID, QWatchCount, titleID, 0, opts, answer, roundID)
 	if err != nil {
 		return Question{}, err
 	}

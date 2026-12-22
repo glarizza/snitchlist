@@ -530,3 +530,52 @@ func TestWhatRequestedAnswerMarkedPresented(t *testing.T) {
 		}
 	}
 }
+
+// TestWatchCountAnswerMatchesItsTitle pins the watch-count counting fix: a
+// watch_count question's answer must equal the watcher count of the question's
+// OWN title — the one its prompt names. Before the fix the answer was drawn
+// from a different title than the prompt named (e.g. "Cutting Through Rocks",
+// 1 watcher, answered 13).
+func TestWatchCountAnswerMatchesItsTitle(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	if _, err := g.StartCustomRound(ctx, 1, []string{QWatchCount}, 8); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for i := 0; i < 8; i++ {
+		q, err := g.NewQuestion(ctx, 1)
+		if err != nil {
+			break // round complete or material exhausted
+		}
+		if q.Type != QWatchCount {
+			t.Fatalf("dealt %q, want watch_count", q.Type)
+		}
+		if len(q.AnswerIDs) != 1 {
+			t.Fatalf("answer_ids = %v, want exactly one", q.AnswerIDs)
+		}
+		answerVal := q.AnswerIDs[0] - numericIDOffset
+		var actual int
+		if err := db.QueryRow(`
+			SELECT COUNT(DISTINCT uw.user_id)
+			FROM user_watched uw JOIN users u ON u.id = uw.user_id
+			WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0 AND uw.media_id = ?`,
+			q.MediaID).Scan(&actual); err != nil {
+			t.Fatal(err)
+		}
+		if answerVal != actual {
+			t.Errorf("question %d names media %d but answer %d != its %d watchers",
+				q.ID, q.MediaID, answerVal, actual)
+		}
+		checked++
+		if _, err := g.SubmitGuess(ctx, q.ID, 1, q.AnswerIDs[0]); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no watch_count questions were dealt")
+	}
+}

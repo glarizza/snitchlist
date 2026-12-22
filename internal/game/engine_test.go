@@ -1870,6 +1870,13 @@ func TestCountBonusBucketWeights(t *testing.T) {
 			t.Fatalf("answer %d not among options %v", ansID, b.Options)
 		}
 		counts[countBucket(value)]++
+		// Isolate the bucket draw from within-round dedup: drop the dealt
+		// question so the next deal sees a fresh pool. This test measures the
+		// answer-bucket distribution, not repeat avoidance — seedCountWorld has
+		// only 8 titles, so 300 deals would otherwise exhaust the fresh pool.
+		if _, err := db.Exec(`DELETE FROM questions WHERE id = ?`, b.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Designed shape beats the catalog's natural one: 3+ (weight 30) must
 	// out-deal zero (weight 20) over 300 draws.
@@ -2089,8 +2096,28 @@ func TestWatchCountKeepsItsSubject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bq.MediaID != mid {
-		t.Errorf("count question subject = %d, want %d", bq.MediaID, mid)
+	// The subject must be a real titled media, and the answer must equal that
+	// title's watcher count — prompt and answer name the same title (playtest
+	// feedback 20261221). It is NOT necessarily the pickCountMedia mid: the
+	// answer bucket chooses which title gets counted.
+	if bq.MediaID == 0 {
+		t.Fatalf("count question has no subject: %+v", bq)
+	}
+	if len(bq.AnswerIDs) != 1 {
+		t.Fatalf("answer_ids = %v, want exactly one", bq.AnswerIDs)
+	}
+	answerVal := bq.AnswerIDs[0] - numericIDOffset
+	var actual int
+	if err := db.QueryRow(`
+		SELECT COUNT(DISTINCT uw.user_id)
+		FROM user_watched uw JOIN users u ON u.id = uw.user_id
+		WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0 AND uw.media_id = ?`,
+		bq.MediaID).Scan(&actual); err != nil {
+		t.Fatal(err)
+	}
+	if answerVal != actual {
+		t.Errorf("count question names media %d but answer %d != its %d watchers",
+			bq.MediaID, answerVal, actual)
 	}
 }
 
