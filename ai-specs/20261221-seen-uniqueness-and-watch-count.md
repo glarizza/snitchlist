@@ -452,5 +452,30 @@ preserved as written):
 
 ---
 
+## §10 — Implementation log
+
+**Chunk 1 (watch-count fix) — landed as `a98792b`.** The question's subject is now
+`titleID` (the title actually counted), so prompt and answer name the same title.
+Two deliberate deviations from the §7.2 plan:
+
+- **The "degrade to repeats" fallback was NOT added.** It was drafted to keep
+  `TestCountBonusBucketWeights` green, but it broke `TestDedupAndConsecutiveGuard`
+  ("content presented twice in one round"): a small world is *supposed* to run dry,
+  not re-deal. The no-repeat-in-a-round rule is deliberate design; the "repeats over
+  running out" bias applies to Custom Game *type* dealing, not this per-round content
+  guard. The degrade was reverted.
+- **`TestCountBonusBucketWeights` was isolated instead:** it now deletes each dealt
+  question, so its 300 deals measure the bucket draw against a fresh pool rather than
+  exhausting the 8-title world. This preserves the test's intent (answer-bucket
+  distribution) without weakening the round's dedup.
+
+`TestWatchCountKeepsItsSubject` rewritten to the corrected invariant; adding
+`TestWatchCountAnswerMatchesItsTitle` through the Custom-Game deal path.
+`make test` + `make vuln` green.
+
+**Chunk 2 (seen-set uniqueness, type + namevar) — not started.**
+
+---
+
 *Prepared 2026-12-21; decisions recorded the same day. Implementation proceeds in two
 commits per §7 — watch-count fix first, then seen-set uniqueness.*
