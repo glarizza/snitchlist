@@ -497,6 +497,132 @@ func TestHeadToHeadFallsBackToRepeatWhenAllPairsDealt(t *testing.T) {
 	}
 }
 
+// TestHeadToHeadRepeatsRoundPairRatherThanExhaust pins the 20261221
+// refinement of the per-round pair block: the block is a PREFERENCE, never a
+// dead end. In a one-pair world a second head_to_head in the SAME round
+// repeats the pair instead of returning ErrNoRounds — the owner's final word
+// (repeat rather than run dry, 20261221) applied to the pair guardrail.
+func TestHeadToHeadRepeatsRoundPairRatherThanExhaust(t *testing.T) {
+	db := testDB(t)
+	seedMinimalMatchupWorld(t, db)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	roundID, err := g.StartCustomRound(ctx, 1, []string{QHeadToHead}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q1, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatalf("first matchup: %v", err)
+	}
+	pair1 := matchupPairKey(q1.Options[0].ID, q1.Options[1].ID)
+	if _, err := g.SubmitGuess(ctx, q1.ID, 1, q1.AnswerIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	q2, err := g.buildHeadToHead(ctx, 1, roundID)
+	if err != nil {
+		t.Fatalf("second matchup in the same round should repeat the pair, got: %v", err)
+	}
+	if pair2 := matchupPairKey(q2.Options[0].ID, q2.Options[1].ID); pair2 != pair1 {
+		t.Errorf("expected repeat of %s, got %s", pair1, pair2)
+	}
+}
+
+// TestTypedSeenExclusion pins the 20261221 seen-uniqueness re-key: a title
+// presented as the SUBJECT of one question type stays eligible for the OTHER
+// types within the same round; only a repeat of the same type's subject is
+// blocked (spec 20261221-seen-uniqueness-and-watch-count, design decision
+// 20261221).
+func TestTypedSeenExclusion(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	roundID, err := g.StartRound(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	titles, err := g.eligibleTitles(ctx, 1, roundID, QWhoWatched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(titles) == 0 {
+		t.Fatal("no eligible titles in the seeded world")
+	}
+	x := titles[0]
+	if _, err := db.Exec(`INSERT INTO questions
+		(player_id, question_type, media_id, options, answer_ids, created_at, round_id)
+		VALUES (1, 'who_watched', ?, '[]', '[]', '2026-12-21T00:00:00Z', ?)`,
+		x, roundID); err != nil {
+		t.Fatal(err)
+	}
+	// Same type: the subject is blocked for the rest of the round.
+	same, err := g.eligibleTitles(ctx, 1, roundID, QWhoWatched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range same {
+		if id == x {
+			t.Errorf("same-type subject %d not blocked within the round", x)
+		}
+	}
+	// Other types: the title stays eligible (cross-type allowance).
+	other, err := g.eligibleTitles(ctx, 1, roundID, QWhichWatched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, id := range other {
+		if id == x {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("title %d blocked for a different type; cross-type allowance broken", x)
+	}
+}
+
+// TestRoundSeenSubjectsOfIsTypeScoped pins the helper buildWatchCountFor now
+// uses: the per-round seen set carries the question type, so watch_count
+// never avoids a title just because another type presented it.
+func TestRoundSeenSubjectsOfIsTypeScoped(t *testing.T) {
+	db := testDB(t)
+	seedGameWorld(t, db, 16, 16)
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	roundID, err := g.StartRound(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	titles, err := g.eligibleTitles(ctx, 1, roundID, QWhoWatched)
+	if err != nil || len(titles) < 2 {
+		t.Fatalf("need two eligible titles, got %d (err %v)", len(titles), err)
+	}
+	x, y := titles[0], titles[1]
+	if _, err := db.Exec(`INSERT INTO questions
+		(player_id, question_type, media_id, options, answer_ids, created_at, round_id)
+		VALUES (1, 'who_watched', ?, '[]', '[]', '2026-12-21T00:00:00Z', ?)`,
+		x, roundID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO questions
+		(player_id, question_type, media_id, options, answer_ids, created_at, round_id)
+		VALUES (1, 'watch_count', ?, '[]', '[]', '2026-12-21T00:00:01Z', ?)`,
+		y, roundID); err != nil {
+		t.Fatal(err)
+	}
+	if seen := g.roundSeenSubjectsOf(ctx, 1, roundID, QWatchCount); !seen[y] || seen[x] {
+		t.Errorf("watch_count seen set = %v, want {%d} only", seen, y)
+	}
+	if seen := g.roundSeenSubjectsOf(ctx, 1, roundID, QWhoWatched); !seen[x] || seen[y] {
+		t.Errorf("who_watched seen set = %v, want {%d} only", seen, x)
+	}
+}
+
 // TestWhatRequestedAnswerMarkedPresented pins the other CG5 gap closure: a
 // what_requested answer is added to the presented set so it is tracked and
 // preferred-away-from like which_watched's.

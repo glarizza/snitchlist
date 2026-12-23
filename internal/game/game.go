@@ -198,23 +198,20 @@ func countBucket(n int) int {
 	return n
 }
 
-// roundSeenUnion: media ids already presented in this player's CURRENT
-// round — as a subject (media_id) or as an option of a title-namespace
-// question. Content identity is (content, type); a title re-entering the
-// same round through a different question type is a repeat (playtest feedback
-// 20261214; playtest leak: a head_to_head option re-entering the next
-// main's candidate pool).
-const roundSeenUnion = `
-	(SELECT q2.media_id FROM questions q2
-	 WHERE q2.player_id = ? AND q2.round_id = ?
-	   AND q2.media_id IS NOT NULL
-	 UNION
-	 SELECT json_each.value FROM questions q2, json_each(q2.options)
-	 WHERE q2.player_id = ? AND q2.round_id = ?
-	   AND q2.question_type IN ('which_watched','head_to_head'))`
-
-const roundSubjectExclusionMedia = "AND m.id NOT IN " + roundSeenUnion
-const roundSubjectExclusionWatched = "AND uw.media_id NOT IN " + roundSeenUnion
+// roundSubjectExclusionTyped excludes a title the SAME question type has
+// already presented as its subject in this player's current round.
+// Uniqueness is per (question_type, namevar) — design decision 20261221: a
+// title asked about by one type stays eligible for the others, so "who
+// requested The Batman" no longer blocks "how many watched The Batman" or a
+// head_to_head featuring it. Only a repeat of the SAME type's subject is
+// blocked here; head_to_head's pair identity carries its own namevar (see
+// buildHeadToHead). The type is bound as a query argument; the media column
+// is m.id (every caller joins media as m).
+const roundSubjectExclusionTyped = `AND NOT EXISTS (
+	SELECT 1 FROM questions q2
+	WHERE q2.player_id = ? AND q2.round_id = ?
+	  AND q2.question_type = ?
+	  AND q2.media_id = m.id)`
 
 // presentedMedia returns the media ids this player has already seen in any
 // question — as a subject (media_id) or as an option/answer of a title
@@ -406,7 +403,7 @@ func (g *Game) unrequestedTitlesBy(ctx context.Context, userID int, limit int,
 
 // eligibleTitles returns media ids with at least one active watcher,
 // unseen-by-this-player first, random within each group.
-func (g *Game) eligibleTitles(ctx context.Context, playerID, roundID int) ([]int, error) {
+func (g *Game) eligibleTitles(ctx context.Context, playerID, roundID int, qt string) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT m.id FROM media m
 		WHERE m.meta_synced_at IS NOT NULL
@@ -414,9 +411,9 @@ func (g *Game) eligibleTitles(ctx context.Context, playerID, roundID int) ([]int
 			SELECT 1 FROM user_watched uw JOIN users u ON u.id = uw.user_id
 			WHERE uw.media_id = m.id AND uw.watched = 1
 			  AND u.deleted = 0 AND u.opted_out = 0)
-`+roundSubjectExclusionMedia+`
+`+roundSubjectExclusionTyped+`
 		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`,
-		playerID, roundID, playerID, roundID, playerID)
+		playerID, roundID, qt, playerID)
 	if err != nil {
 		return nil, err
 	}
@@ -787,7 +784,7 @@ func (g *Game) pickFrom(ctx context.Context, pool []int, n int, exclude map[int]
 }
 
 func (g *Game) buildWhoWatched(ctx context.Context, playerID, roundID int) (Question, error) {
-	titles, err := g.eligibleTitles(ctx, playerID, roundID)
+	titles, err := g.eligibleTitles(ctx, playerID, roundID, QWhoWatched)
 	if err != nil || len(titles) == 0 {
 		return Question{}, ErrNoRounds
 	}
@@ -840,7 +837,7 @@ func (g *Game) buildWhoWatched(ctx context.Context, playerID, roundID int) (Ques
 // requestedTitles returns media ids with a live request, fresh-first then
 // random — the request-grain analogue of eligibleTitles for installs
 // without Tautulli watch data (spec 20261214 WS2).
-func (g *Game) requestedTitles(ctx context.Context, playerID, roundID int) ([]int, error) {
+func (g *Game) requestedTitles(ctx context.Context, playerID, roundID int, qt string) ([]int, error) {
 	rows, err := g.DB.QueryContext(ctx, `
 		SELECT m.id FROM media m
 		WHERE m.meta_synced_at IS NOT NULL
@@ -848,9 +845,9 @@ func (g *Game) requestedTitles(ctx context.Context, playerID, roundID int) ([]in
 			SELECT 1 FROM requests r JOIN users u ON u.id = r.requested_by
 			WHERE r.media_id = m.id AND r.deleted = 0 AND r.status <> 3
 			  AND u.deleted = 0 AND u.opted_out = 0)
-`+roundSubjectExclusionMedia+`
+`+roundSubjectExclusionTyped+`
 		ORDER BY (`+presentedSubquery+`) ASC, RANDOM()`,
-		playerID, roundID, playerID, roundID, playerID)
+		playerID, roundID, qt, playerID)
 	if err != nil {
 		return nil, err
 	}
@@ -870,7 +867,7 @@ func (g *Game) requestedTitles(ctx context.Context, playerID, roundID int) ([]in
 // question. The answer is the first live requester (the honest grain: the
 // person who put it on the list); decoys are other active players.
 func (g *Game) buildWhoRequested(ctx context.Context, playerID, roundID int) (Question, error) {
-	titles, err := g.requestedTitles(ctx, playerID, roundID)
+	titles, err := g.requestedTitles(ctx, playerID, roundID, QWhoRequested)
 	if err != nil || len(titles) == 0 {
 		return Question{}, ErrNoRounds
 	}
@@ -1039,11 +1036,11 @@ func (g *Game) buildWhoDidntWatch(ctx context.Context, playerID, roundID int) (Q
 		JOIN users u ON u.id = uw.user_id
 		JOIN media m ON m.id = uw.media_id AND m.meta_synced_at IS NOT NULL
 		WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0
-`+roundSubjectExclusionWatched+`
+`+roundSubjectExclusionTyped+`
 		GROUP BY uw.media_id
 		HAVING count(DISTINCT uw.user_id) >= %d
 		ORDER BY (`+presentedSubquery+`) ASC, RANDOM() LIMIT 1`,
-		minInversionViewers), playerID, roundID, playerID, roundID,
+		minInversionViewers), playerID, roundID, QWhoDidntWatch,
 		playerID).Scan(&mediaID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Question{}, ErrNoRounds
@@ -1541,6 +1538,32 @@ func (g *Game) buildReveal(ctx context.Context, playerID int, qt string,
 	return r
 }
 
+// roundSeenSubjectsOf returns the media ids presented as the SUBJECT of
+// question type qt in this player's current round. This is the type-aware
+// seen-set (design decision 20261221): a title is "seen" only for the type
+// that presented it, so one type's question never blocks another type from
+// using the same title. Title-subject types (who_watched, who_requested,
+// who_didnt_watch, watch_count) use this; head_to_head and the user-centric
+// types carry composite namevars handled elsewhere.
+func (g *Game) roundSeenSubjectsOf(ctx context.Context, playerID, roundID int, qt string) map[int]bool {
+	seen := map[int]bool{}
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT media_id FROM questions
+		WHERE player_id = ? AND round_id = ? AND question_type = ?
+		  AND media_id IS NOT NULL`, playerID, roundID, qt)
+	if err != nil {
+		return seen
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int
+		if rows.Scan(&id) == nil {
+			seen[id] = true
+		}
+	}
+	return seen
+}
+
 // seenMediaThisRound: media ids already dealt as a subject or option in the
 // player's current round — the within-round dedup set (playtest feedback:
 // content identity is (content, type); a repeat inside one round is never
@@ -1679,34 +1702,43 @@ func (g *Game) buildWhatRequestedFor(ctx context.Context, roundID, playerID, anc
 }
 
 func (g *Game) buildHeadToHead(ctx context.Context, playerID, roundID int) (Question, error) {
-	seen := g.seenMediaThisRound(ctx, playerID, roundID)
+	// head_to_head's namevar is the unordered title PAIR (design decision
+	// 20261221, Q1), not an individual title. A title presented by another
+	// question type stays eligible here; only the exact pair is deduped, and
+	// the dedup is a PREFERENCE ladder, never a dead end: a pair never dealt
+	// before wins, then a pair dealt in an earlier match, and — the owner's
+	// final word, repeat rather than run dry (20261221, same rule as
+	// buildWatchCountFor) — a pair already dealt THIS round is the last
+	// resort. ErrNoRounds only when no partner is inside the fairness window
+	// at all.
+	roundPairs := g.dealtMatchupPairsRound(ctx, playerID, roundID)
 	dealt := g.dealtMatchupPairs(ctx, playerID)
 	counts := g.watcherCounts(ctx)
-	var cands []int
-	for _, id := range g.titledMedia(ctx) {
-		if seen[id] {
-			continue
-		}
-		cands = append(cands, id)
-	}
+	cands := g.titledMedia(ctx)
 	g.rand().Shuffle(len(cands), func(i, j int) { cands[i], cands[j] = cands[j], cands[i] })
-	// Prefer a pair not already dealt in any head_to_head (spec
-	// 20261218-custom-game CG5): A-vs-B is blocked, but A-vs-C / B-vs-C stay
-	// open — the owner's intended leniency. Only when NO fresh pair exists do we
-	// fall back to an already-dealt one: owner bias 20261218, repeats over
-	// running out of questions.
-	var fbA, fbB int
-	haveFallback := false
+	// Fallback ladder across candidate anchors: (1) a never-dealt pair, (2)
+	// a pair dealt in an earlier match, (3) a pair dealt this round. Each
+	// level keeps the first anchor that has a partner, so the ladder is
+	// deterministic given the shuffle.
+	var (
+		freshA, freshB int
+		haveFresh      bool
+		allA, allB     int
+		haveAll        bool
+		roundA, roundB int
+		haveRound      bool
+	)
 	for _, a := range cands {
 		ca, okA := counts[a]
 		if !okA {
 			ca = 0
 		}
-		var partners, fresh []int
+		var freshP, allTimeP, roundP []int
 		for _, b := range cands {
-			if b == a || seen[b] {
+			if b == a {
 				continue
 			}
+			key := matchupPairKey(a, b)
 			cb, okB := counts[b]
 			if !okB {
 				cb = 0
@@ -1715,22 +1747,36 @@ func (g *Game) buildHeadToHead(ctx context.Context, playerID, roundID int) (Ques
 			if d < 0 {
 				d = -d
 			}
-			if d >= matchupWindowMin && d <= matchupWindowMax {
-				partners = append(partners, b)
-				if !dealt[matchupPairKey(a, b)] {
-					fresh = append(fresh, b)
-				}
+			if d < matchupWindowMin || d > matchupWindowMax {
+				continue
+			}
+			switch {
+			case !dealt[key]:
+				freshP = append(freshP, b) // never dealt in any match
+			case !roundPairs[key]:
+				allTimeP = append(allTimeP, b) // dealt in an earlier match
+			default:
+				roundP = append(roundP, b) // dealt this round: last resort
 			}
 		}
-		if len(fresh) > 0 {
-			return g.dealMatchup(ctx, playerID, roundID, a, fresh[g.rand().Intn(len(fresh))], counts)
+		if len(freshP) > 0 && !haveFresh {
+			freshA, freshB, haveFresh = a, freshP[g.rand().Intn(len(freshP))], true
 		}
-		if len(partners) > 0 && !haveFallback {
-			fbA, fbB, haveFallback = a, partners[g.rand().Intn(len(partners))], true
+		if len(allTimeP) > 0 && !haveAll {
+			allA, allB, haveAll = a, allTimeP[g.rand().Intn(len(allTimeP))], true
+		}
+		if len(roundP) > 0 && !haveRound {
+			roundA, roundB, haveRound = a, roundP[g.rand().Intn(len(roundP))], true
 		}
 	}
-	if haveFallback {
-		return g.dealMatchup(ctx, playerID, roundID, fbA, fbB, counts)
+	if haveFresh {
+		return g.dealMatchup(ctx, playerID, roundID, freshA, freshB, counts)
+	}
+	if haveAll {
+		return g.dealMatchup(ctx, playerID, roundID, allA, allB, counts)
+	}
+	if haveRound {
+		return g.dealMatchup(ctx, playerID, roundID, roundA, roundB, counts)
 	}
 	return Question{}, ErrNoRounds
 }
@@ -1790,6 +1836,34 @@ func (g *Game) dealtMatchupPairs(ctx context.Context, playerID int) map[string]b
 	return out
 }
 
+// dealtMatchupPairsRound returns the unordered title pairs already presented
+// in this player's head_to_head questions THIS ROUND, so a new matchup does
+// not re-deal the exact same pair within the round. (The all-time twin is
+// dealtMatchupPairs; this round-scoped set is the hard per-round block.)
+func (g *Game) dealtMatchupPairsRound(ctx context.Context, playerID, roundID int) map[string]bool {
+	out := map[string]bool{}
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT options FROM questions
+		WHERE player_id = ? AND round_id = ? AND question_type = 'head_to_head'`,
+		playerID, roundID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var blob string
+		if rows.Scan(&blob) != nil {
+			continue
+		}
+		var ids []int
+		if json.Unmarshal([]byte(blob), &ids) != nil || len(ids) != 2 {
+			continue
+		}
+		out[matchupPairKey(ids[0], ids[1])] = true
+	}
+	return out
+}
+
 // buildWatchCountFor: "how many people watched this?" — the count type.
 // The answer bucket is drawn FIRST from countBucketWeights (playtest feedback: the
 // answer's variety is designed, not inherited), then a title from that
@@ -1797,7 +1871,7 @@ func (g *Game) dealtMatchupPairs(ctx context.Context, playerID int) map[string]b
 // Options are four distinct integers (numeric id space); the reveal never
 // prints a count on a main, so this fact has exactly one home.
 func (g *Game) buildWatchCountFor(ctx context.Context, playerID, roundID, mainMediaID int) (Question, error) {
-	seen := g.seenMediaThisRound(ctx, playerID, roundID)
+	seen := g.roundSeenSubjectsOf(ctx, playerID, roundID, QWatchCount)
 	delete(seen, mainMediaID) // the main's own title is excluded below anyway
 	counts := g.watcherCounts(ctx)
 	titled := g.titledMedia(ctx)
