@@ -543,6 +543,45 @@ id set, build-then-test-then-reroll per §9); the two inline per-round seen
 queries in `buildWhichWatched`; the stale "(content, type)" comment above
 `seenMediaThisRound`; the fate of `seenMediaThisRound`/`pickCountMedia`
 (`pickCountMedia` passes `roundID = 0`); the Appendix A regression test.
+*(Superseded by the stage-4 entry below, same session.)*
+
+### Chunk 2 stage 4 (user-centric namevar + dead-code cleanup) — landed (same session)
+
+Landed on `feat/custom-game` as `df442da`. **Chunk 2 is now complete.**
+
+**Landed:**
+
+- **User-centric composite namevar (§9).** `which_watched` and
+  `what_requested` namevar = (user, correct-answer set). New helpers:
+  `namevarKey` (user + unordered answer-set) and `dealtNamevarsRound`
+  (per-round, per-type namevar set). Both builders are build-then-test-
+  then-reroll: reroll to a fresh namevar; when the (user, answer-set) space
+  is exhausted, degrade to a repeat (never a dead end — the owner's final
+  word, 20261221).
+- **buildWhichWatched cleanup.** The flat round-seen filter and the N+1
+  per-title options query (both retired flat-union semantics) are removed;
+  titles presented by other types stay eligible (cross-type allowance). The
+  all-time presented preference is unchanged (§9 Q4). The featured-user pick
+  became shuffle-then-iterate, preserving the uniform distribution while
+  supporting the reroll.
+- **Dead-code cleanup.** `seenMediaThisRound` deleted — its only caller was
+  `pickCountMedia`, whose `round_id = 0` seen filter was a provable no-op (no
+  question has round_id 0). `pickCountMedia`'s dead filter removed; the stale
+  `dealtMatchupPairs` doc reference updated to `dealtMatchupPairsRound`. The
+  old "(content, type)" comment went with the deleted function.
+
+**Pinning tests added** (`custom_game_test.go`, in `df442da`):
+`TestWhichWatchedNamevarRerollWithinRound` (two single-namevar users → the
+round's second deal features the other user),
+`TestWhichWatchedNamevarDegradesToRepeat` (one-namevar world → second deal
+repeats, not ErrNoRounds), `TestWhatRequestedNamevarRerollWithinRound`
+(anchor rerolls to a different answer).
+
+**Appendix A regression test:** already landed with chunk 1
+(`TestWatchCountAnswerMatchesItsTitle`); the handoff's "remainder" mention
+was stale. Verified green.
+
+`make test` + `make vuln` green.
 
 ---
 
