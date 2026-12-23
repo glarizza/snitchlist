@@ -489,6 +489,60 @@ isolation is still correct because it tests bucket *weights*, not the repeat
 behaviour. `make test` + `make vuln` green.
 
 **Chunk 2 (seen-set uniqueness, type + namevar) — not started.**
+*(Superseded by the entry below, same session.)*
+
+### Chunk 2 (seen-set uniqueness, type + namevar) — stages 1–3 landed (same session)
+
+Landed on `feat/custom-game` as two commits: `3549355` (test robustness) and
+`09d4ec1` (chunk 2 stages 1–3 + pinning tests).
+
+**Landed (stages 1–3):**
+
+- **Typed exclusion (stage 1).** The flat `roundSeenUnion` (subject, or an
+  option of any title-namespace type, regardless of type) is replaced by
+  `roundSubjectExclusionTyped`: a title is excluded only when the SAME
+  question type already presented it as its subject in this round.
+  `eligibleTitles`, `requestedTitles`, and `buildWhoDidntWatch` take a `qt`
+  parameter and bind it as a query argument. A title asked about by one type
+  stays eligible for the others (design decision 20261221, §9).
+- **Type-scoped seen helpers (stage 2).** `roundSeenSubjectsOf` (per-round,
+  per-type subject set) and `dealtMatchupPairsRound` (per-round head_to_head
+  pair set) added; `buildWatchCountFor` draws its seen set from
+  `roundSeenSubjectsOf(..., QWatchCount)`.
+- **head_to_head namevar = unordered pair (stage 3, §9 Q1).** `buildHeadToHead`
+  no longer filters candidate titles by the round seen-set; pair identity
+  carries the namevar. The per-round pair block first landed as a HARD block,
+  then was **refined in the same session** to a preference ladder — fresh
+  pair → pair dealt in an earlier match → pair dealt this round — because a
+  hard block dead-ends a one-pair world (`ErrNoRounds`), violating the
+  owner's final word (repeat rather than run dry). `ErrNoRounds` now only when
+  no partner is inside the fairness window at all.
+
+**Test regression diagnosed — not a dealing bug.**
+`TestFingerprintShowsAnotherWatchedTitle` failed ~75% after the chunk-2
+shift. Instrumented comparison (clean vs chunk 2, identical instrumentation,
+fixed seed 42): deal 1 byte-identical in both; deal 2's count-0 tie-break
+permutation flips (clean: `who_watched` first; chunk 2: `head_to_head`
+first). Dealing is least-used-first with random tie-breaks among equal-count
+types (20261214 policy); a 5-question round can legitimately finish without
+any given type. `who_watched` itself is unaffected — its builder is untouched
+and its pool got larger (type-aware exclusion). **Fix (`3549355`):**
+`mustQuestion` restarts the round on `ErrRoundComplete` instead of failing;
+least-used-first dealing makes the new round favor the missing type,
+converging in a deal or two.
+
+**Pinning tests added** (`custom_game_test.go`, in `09d4ec1`):
+`TestTypedSeenExclusion` (same-type subject blocked, cross-type allowed),
+`TestRoundSeenSubjectsOfIsTypeScoped`,
+`TestHeadToHeadRepeatsRoundPairRatherThanExhaust` (the ladder refinement
+above). `make test` + `make vuln` green.
+
+**Chunk 2 remainder (stage 4, next session):** composite namevars for the
+user-centric types (`which_watched`, `what_requested` = user + correct-answer
+id set, build-then-test-then-reroll per §9); the two inline per-round seen
+queries in `buildWhichWatched`; the stale "(content, type)" comment above
+`seenMediaThisRound`; the fate of `seenMediaThisRound`/`pickCountMedia`
+(`pickCountMedia` passes `roundID = 0`); the Appendix A regression test.
 
 ---
 
