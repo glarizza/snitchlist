@@ -75,6 +75,19 @@ func mustQuestion(t *testing.T, g *Game, playerID int, wantType string) Question
 	}
 	for i := 0; i < 25; i++ { // structures rotate; allow retries to hit wantType
 		q, err := g.NewQuestion(ctx, playerID)
+		if errors.Is(err, ErrRoundComplete) {
+			// Round ended without dealing wantType — start a fresh round and
+			// keep trying. Dealing is least-used-first, so the new round's mix
+			// favors the type this player's history is still missing and
+			// converges quickly. A short round can legitimately finish without
+			// any given type (count-0 tie-breaks are random per deal), so tests
+			// must not bet on one round's mix. (Surfaced by the 20261221
+			// per-type seen re-key, which shifted the tie-break sequence.)
+			if _, err := g.StartRound(ctx, playerID); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("NewQuestion: %v", err)
 		}
