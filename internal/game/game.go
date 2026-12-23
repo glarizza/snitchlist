@@ -938,75 +938,71 @@ func (g *Game) buildWhichWatched(ctx context.Context, playerID, roundID int) (Qu
 	if len(featured) == 0 {
 		return Question{}, ErrNoRounds
 	}
-	userID := featured[g.rand().Intn(len(featured))]
-	watched, err := g.titlesWatchedBy(ctx, userID)
-	if err != nil || len(watched) < 2 {
-		return Question{}, ErrNoRounds
-	}
-	// Titles already dealt this round are off the menu: the same subject
-	// twice in one round reads as a duplicate question (playtest).
-	roundSeen := map[int]bool{}
-	rrows, err := g.DB.QueryContext(ctx, `
-		SELECT media_id FROM questions
-		WHERE player_id = ? AND round_id = ? AND media_id IS NOT NULL`,
-		playerID, roundID)
-	if err != nil {
-		return Question{}, err
-	}
-	for rrows.Next() {
-		var id int
-		if err := rrows.Scan(&id); err == nil {
-			roundSeen[id] = true
-		}
-	}
-	rrows.Close()
-	// Answers prefer titles this player has not been shown before — the
-	// same two answers recycling is the "same questions over and over"
-	// feeling (playtest). Presented ones only top up when fresh runs out.
+	// which_watched's namevar is the composite (featured user, correct-answer
+	// set) — design decision 20261221 (spec §9). Uniqueness is per
+	// (question_type, namevar): the same user + the same answer-set is the same
+	// question and is rerolled away from; a different answer-set is a different
+	// question. The answer is decided during building, so this is build-then-
+	// test-then-reroll. Titles presented by OTHER question types stay eligible
+	// here (cross-type allowance, spec §9) — only the namevar is deduped. If
+	// the whole (user, answer-set) space is exhausted, degrade to a repeat
+	// rather than run dry (the owner's final word, 20261221).
+	roundNamevars := g.dealtNamevarsRound(ctx, playerID, roundID, QWhichWatched)
 	presented, err := g.presentedMedia(ctx, playerID)
 	if err != nil {
 		return Question{}, err
 	}
-	var fresh, seenWatched []int
-	for _, t := range watched {
-		// title-namespace options count as presented too (same rule as the
-		// SQL exclusion above)
-		orows, oerr := g.DB.QueryContext(ctx, `
-		SELECT options FROM questions
-		WHERE player_id = ? AND round_id = ?
-		  AND question_type IN ('which_watched','head_to_head')`,
-			playerID, roundID)
-		if oerr == nil {
-			for orows.Next() {
-				var blob string
-				if orows.Scan(&blob) == nil {
-					var ids []int
-					_ = json.Unmarshal([]byte(blob), &ids)
-					for _, id := range ids {
-						roundSeen[id] = true
-					}
-				}
-			}
-			orows.Close()
-		}
-		if roundSeen[t] {
+	g.rand().Shuffle(len(featured), func(i, j int) {
+		featured[i], featured[j] = featured[j], featured[i]
+	})
+	var repeatUser int
+	var repeatAnswers []int
+	haveRepeat := false
+	for _, userID := range featured {
+		watched, err := g.titlesWatchedBy(ctx, userID)
+		if err != nil || len(watched) < 2 {
 			continue
 		}
-		if presented[t] {
-			seenWatched = append(seenWatched, t)
-		} else {
-			fresh = append(fresh, t)
+		// Answers prefer titles this player has not been shown before — the
+		// same two answers recycling is the "same questions over and over"
+		// feeling (playtest). Presented ones only top up when fresh runs out.
+		// (All-time freshness preference is unchanged; spec §9 Q4 scopes it out.)
+		var fresh, seenWatched []int
+		for _, t := range watched {
+			if presented[t] {
+				seenWatched = append(seenWatched, t)
+			} else {
+				fresh = append(fresh, t)
+			}
+		}
+		answerTitles := g.pickFrom(ctx, fresh, 2, nil)
+		if len(answerTitles) < 2 {
+			answerTitles = append(answerTitles,
+				g.pickFrom(ctx, seenWatched, 2-len(answerTitles), nil)...)
+		}
+		if len(answerTitles) == 0 {
+			continue
+		}
+		if !roundNamevars[namevarKey(userID, answerTitles)] {
+			return g.dealWhichWatched(ctx, playerID, roundID, userID, answerTitles, presented)
+		}
+		if !haveRepeat {
+			repeatUser, repeatAnswers, haveRepeat = userID, answerTitles, true
 		}
 	}
-	answerTitles := g.pickFrom(ctx, fresh, 2, nil)
-	if len(answerTitles) < 2 {
-		answerTitles = append(answerTitles,
-			g.pickFrom(ctx, seenWatched, 2-len(answerTitles), nil)...)
+	if haveRepeat {
+		return g.dealWhichWatched(ctx, playerID, roundID, repeatUser, repeatAnswers, presented)
 	}
-	// Round-dedup can empty the candidate list; deal nothing rather than
-	// a question with no honest answer set.
-	if len(answerTitles) == 0 {
-		return Question{}, ErrNoRounds
+	return Question{}, ErrNoRounds
+}
+
+// dealWhichWatched renders one which_watched question: the featured user, the
+// chosen answer titles, plus decoys this user has NOT watched. The answer set
+// stored on the question is whichever options the user actually watched.
+func (g *Game) dealWhichWatched(ctx context.Context, playerID, roundID, userID int, answerTitles []int, presented map[int]bool) (Question, error) {
+	watched, err := g.titlesWatchedBy(ctx, userID)
+	if err != nil {
+		return Question{}, err
 	}
 	decoys, err := g.unwatchedTitlesBy(ctx, userID, g.optionCount(), presented)
 	if err != nil {
@@ -1564,49 +1560,6 @@ func (g *Game) roundSeenSubjectsOf(ctx context.Context, playerID, roundID int, q
 	return seen
 }
 
-// seenMediaThisRound: media ids already dealt as a subject or option in the
-// player's current round — the within-round dedup set (playtest feedback:
-// content identity is (content, type); a repeat inside one round is never
-// a fresh question).
-func (g *Game) seenMediaThisRound(ctx context.Context, playerID, roundID int) map[int]bool {
-	seen := map[int]bool{}
-	rows, err := g.DB.QueryContext(ctx, `
-		SELECT media_id FROM questions
-		WHERE player_id = ? AND round_id = ? AND media_id IS NOT NULL`, playerID, roundID)
-	if err != nil {
-		return seen
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		if rows.Scan(&id) == nil {
-			seen[id] = true
-		}
-	}
-	// Title-namespace options count as seen too (a title shown as an
-	// option this round is not fresh material for a new question).
-	orows, err := g.DB.QueryContext(ctx, `
-		SELECT options FROM questions
-		WHERE player_id = ? AND round_id = ?
-		  AND question_type IN ('which_watched','head_to_head')`, playerID, roundID)
-	if err != nil {
-		return seen
-	}
-	defer orows.Close()
-	for orows.Next() {
-		var blob string
-		if orows.Scan(&blob) != nil {
-			continue
-		}
-		var ids []int
-		_ = json.Unmarshal([]byte(blob), &ids)
-		for _, id := range ids {
-			seen[id] = true
-		}
-	}
-	return seen
-}
-
 // watcherCounts: media id -> distinct active watchers (watched = 1), the
 // same predicate every watcher question uses.
 func (g *Game) watcherCounts(ctx context.Context) map[int]int {
@@ -1689,11 +1642,32 @@ func (g *Game) buildWhatRequestedFor(ctx context.Context, roundID, playerID, anc
 	if len(pool) == 0 {
 		pool = candidates
 	}
-	pick := g.pickFrom(ctx, pool, 1, map[int]bool{})
-	if len(pick) == 0 {
-		return Question{}, ErrNoRounds
+	// what_requested's namevar is the composite (anchor user, answer-set) —
+	// design decision 20261221 (spec §9); the answer-set is a single title
+	// here. Build-then-test-then-reroll: prefer an answer whose namevar has
+	// not been presented this round; if every answer collides, degrade to a
+	// repeat rather than run dry (the owner's final word, 20261221).
+	roundNamevars := g.dealtNamevarsRound(ctx, playerID, roundID, QWhatRequested)
+	shuffled := append([]int(nil), pool...)
+	g.rand().Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+	answer, found := 0, false
+	var repeatAnswer int
+	haveRepeat := false
+	for _, t := range shuffled {
+		if !roundNamevars[namevarKey(anchorUser, []int{t})] {
+			answer, found = t, true
+			break
+		}
+		if !haveRepeat {
+			repeatAnswer, haveRepeat = t, true
+		}
 	}
-	answer := pick[0]
+	if !found {
+		if !haveRepeat {
+			return Question{}, ErrNoRounds
+		}
+		answer = repeatAnswer // exhausted: repeat rather than run dry
+	}
 	decoys := g.pickFrom(ctx, pool, g.optionsFor(QWhatRequested)-1, map[int]bool{answer: true})
 	opts := append([]int{answer}, decoys...)
 	// The anchor rides on the question: the prompt names them (playtest
@@ -1799,6 +1773,48 @@ func (g *Game) dealMatchup(ctx context.Context, playerID, roundID, a, b int, cou
 	return g.insertQuestion(ctx, playerID, QHeadToHead, 0, 0, opts, []int{answerID}, roundID)
 }
 
+// namevarKey is the canonical key for a user-centric composite namevar: the
+// featured user plus the SET of correct-answer ids (design decision 20261221,
+// spec §9). Same user + same answer-set collides on one key; a different answer
+// set is a different question. The order of the answer ids does not matter.
+func namevarKey(userID int, answerIDs []int) string {
+	sorted := append([]int(nil), answerIDs...)
+	sort.Ints(sorted)
+	parts := make([]string, len(sorted))
+	for i, id := range sorted {
+		parts[i] = strconv.Itoa(id)
+	}
+	return strconv.Itoa(userID) + ":" + strings.Join(parts, ",")
+}
+
+// dealtNamevarsRound returns the composite namevars (user + answer-set) already
+// presented for question type qt in this player's current round, so a rebuild
+// can reroll to a different namevar instead of repeating the same question.
+func (g *Game) dealtNamevarsRound(ctx context.Context, playerID, roundID int, qt string) map[string]bool {
+	out := map[string]bool{}
+	rows, err := g.DB.QueryContext(ctx, `
+		SELECT user_id, answer_ids FROM questions
+		WHERE player_id = ? AND round_id = ? AND question_type = ?
+		  AND user_id IS NOT NULL`, playerID, roundID, qt)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var userID int
+		var blob string
+		if rows.Scan(&userID, &blob) != nil {
+			continue
+		}
+		var ids []int
+		if json.Unmarshal([]byte(blob), &ids) != nil {
+			continue
+		}
+		out[namevarKey(userID, ids)] = true
+	}
+	return out
+}
+
 // matchupPairKey is the canonical unordered key for a title pair, so A-vs-B and
 // B-vs-A — and the same pair from any earlier match — collide on one key.
 func matchupPairKey(a, b int) string {
@@ -1811,8 +1827,8 @@ func matchupPairKey(a, b int) string {
 // dealtMatchupPairs returns the unordered title pairs already presented in this
 // player's head_to_head questions (all modes — Classic and Custom share the
 // presented history, spec 20261218-custom-game CG5/CG6), so a new matchup does
-// not re-deal the exact same two titles. Within-match dedup is separate, via
-// seenMediaThisRound.
+// not re-deal the exact same two titles. Within-round dedup is separate, via
+// dealtMatchupPairsRound.
 func (g *Game) dealtMatchupPairs(ctx context.Context, playerID int) map[string]bool {
 	out := map[string]bool{}
 	rows, err := g.DB.QueryContext(ctx, `
@@ -2023,13 +2039,15 @@ func (g *Game) randomAnchor(ctx context.Context, playerID int, watched bool) int
 	return ids[0]
 }
 
-// pickCountMedia chooses a fresh titled media row with at least one watcher.
+// pickCountMedia chooses a titled media row with at least one watcher. Its
+// old within-round seen filter was a no-op (round_id = 0 matches nothing);
+// watch_count's per-round freshness lives in buildWatchCountFor's type-scoped
+// seen set.
 func (g *Game) pickCountMedia(ctx context.Context, playerID int) (int, error) {
-	seen := g.seenMediaThisRound(ctx, playerID, 0)
 	counts := g.watcherCounts(ctx)
 	var candidates []int
 	for id, n := range counts {
-		if n > 0 && !seen[id] {
+		if n > 0 {
 			candidates = append(candidates, id)
 		}
 	}

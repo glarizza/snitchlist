@@ -623,6 +623,136 @@ func TestRoundSeenSubjectsOfIsTypeScoped(t *testing.T) {
 	}
 }
 
+// TestWhichWatchedNamevarRerollWithinRound pins the §9 composite namevar for
+// which_watched (user + answer-set): two which_watched questions in one round
+// must not share a namevar while a fresh one exists. Two eligible users, each
+// with exactly one possible answer-set, so the round's second deal MUST feature
+// the other user rather than repeat the first namevar.
+func TestWhichWatchedNamevarRerollWithinRound(t *testing.T) {
+	db := testDB(t)
+	for u := 1; u <= 2; u++ {
+		if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+			VALUES (?, 'Player' || ?, '2026-01-01T00:00:00Z')`, u, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at) VALUES
+		(201, 901, 'movie', 'Title A', 2020, '2026-01-01T00:00:00Z'),
+		(202, 902, 'movie', 'Title B', 2020, '2026-01-01T00:00:00Z'),
+		(203, 903, 'movie', 'Title C', 2020, '2026-01-01T00:00:00Z'),
+		(204, 904, 'movie', 'Title D', 2020, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	watched := []struct{ user, media int }{
+		{1, 201}, {1, 202}, // user 1: one answer-set {201,202}
+		{2, 203}, {2, 204}, // user 2: one answer-set {203,204}
+	}
+	for _, w := range watched {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (?, ?, 0, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			w.user, w.media); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	roundID, err := g.StartCustomRound(ctx, 1, []string{QWhichWatched}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q1, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatalf("first which_watched: %v", err)
+	}
+	if _, err := g.SubmitGuess(ctx, q1.ID, 1, q1.AnswerIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.NewQuestion(ctx, 1); err != nil {
+		t.Fatalf("second which_watched: %v", err)
+	}
+	if n := len(g.dealtNamevarsRound(ctx, 1, roundID, QWhichWatched)); n != 2 {
+		t.Errorf("expected 2 distinct which_watched namevars in the round, got %d", n)
+	}
+}
+
+// TestWhichWatchedNamevarDegradesToRepeat pins the §9 exhaustion rule: when
+// the (user, answer-set) space holds only one namevar, the second
+// which_watched in a round degrades to a repeat rather than running dry (the
+// owner's final word, 20261221).
+func TestWhichWatchedNamevarDegradesToRepeat(t *testing.T) {
+	db := testDB(t)
+	// One eligible user who watched exactly two of three titles: exactly one
+	// possible answer-set, hence exactly one namevar.
+	if _, err := db.Exec(`INSERT INTO users (id, display_name, synced_at)
+		VALUES (1, 'Solo Viewer', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO media (id, tmdb_id, media_type, title, year, meta_synced_at) VALUES
+		(201, 901, 'movie', 'Title A', 2020, '2026-01-01T00:00:00Z'),
+		(202, 902, 'movie', 'Title B', 2020, '2026-01-01T00:00:00Z'),
+		(203, 903, 'movie', 'Title C', 2020, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []int{201, 202} {
+		if _, err := db.Exec(`INSERT INTO user_watched
+			(user_id, media_id, season, watched, first_watched_at, last_watched_at, synced_at)
+			VALUES (1, ?, 0, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	if _, err := g.StartCustomRound(ctx, 1, []string{QWhichWatched}, 5); err != nil {
+		t.Fatal(err)
+	}
+	q1, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatalf("first which_watched: %v", err)
+	}
+	if _, err := g.SubmitGuess(ctx, q1.ID, 1, q1.AnswerIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	q2, err := g.NewQuestion(ctx, 1)
+	if err != nil {
+		t.Fatalf("second which_watched should degrade to a repeat, got: %v", err)
+	}
+	if namevarKey(1, q1.AnswerIDs) != namevarKey(1, q2.AnswerIDs) {
+		t.Errorf("expected a repeat of the only namevar, got %v vs %v", q1.AnswerIDs, q2.AnswerIDs)
+	}
+}
+
+// TestWhatRequestedNamevarRerollWithinRound pins the §9 composite namevar for
+// what_requested (anchor user + answer): a second what_requested in one round
+// rerolls to a different answer while a fresh one exists.
+func TestWhatRequestedNamevarRerollWithinRound(t *testing.T) {
+	db := testDB(t)
+	seedGameWorldUsersAndMovies(t, db, 4, 6) // users 1-4, movies 1-6, no watch facts
+	seedRequests(t, db, []struct{ media, requester int }{
+		{1, 1}, {2, 1}, {3, 1}, // user 1 requests movies 1-3
+	})
+	ctx := context.Background()
+	g := newGame(t, db)
+
+	roundID, err := g.StartRound(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q1, err := g.buildWhatRequestedFor(ctx, roundID, 1, 1, 0) // anchor = user 1
+	if err != nil {
+		t.Fatalf("first what_requested: %v", err)
+	}
+	q2, err := g.buildWhatRequestedFor(ctx, roundID, 1, 1, 0)
+	if err != nil {
+		t.Fatalf("second what_requested: %v", err)
+	}
+	if q1.AnswerIDs[0] == q2.AnswerIDs[0] {
+		t.Errorf("same namevar (anchor 1, answer %d) dealt twice in one round; reroll did not avoid it", q1.AnswerIDs[0])
+	}
+}
+
 // TestWhatRequestedAnswerMarkedPresented pins the other CG5 gap closure: a
 // what_requested answer is added to the presented set so it is tracked and
 // preferred-away-from like which_watched's.
