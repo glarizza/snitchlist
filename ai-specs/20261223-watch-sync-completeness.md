@@ -276,3 +276,18 @@ docker logs snitchlist-app-1 2>&1 | grep -iE 'watch|sync' | grep -viE '"level":"
   (e.g. "owner priority 20261223", "owner screenshots 2026-12-23"), never to a person.
 - Commits signed via `GIT_CONFIG_GLOBAL=/Users/glarizza/.gitconfig-harness`.
 - Human approval required for service/data changes (redeploy, backfill, volume writes).
+
+---
+
+## §14 — Implementation log
+
+- **2026-12-23 — F1 (sync accounting) landed** as `dbde2af` on `feat/custom-game`.
+  `internal/watchsync`: `Result` gains RecordsTotal / DistinctKeys / KeysUnmapped /
+  FactsAttempted plus SkipNegCached / SkipNoTMDB / SkipMediaUnknown / SkipAPIError;
+  `mapKey` now returns a `keySkip` reason; `writeFacts` reports attempted-vs-written;
+  the "watch sync complete" log line reports the full breakdown. **Instrumentation
+  only** — no change to mapping, caching, or pruning. New test
+  `TestWatchSyncAccountsEveryLossPath` pins the counters; `make test` + `make vuln`
+  green. Next: run the instrumented sync against the live instance (needs a redeploy,
+  owner go-ahead) to capture the match-percent baseline and settle §6.1 (does
+  Tautulli report recordsTotal 10,314 or 7,763?).
