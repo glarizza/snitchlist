@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -101,7 +102,7 @@ func (l *IPLimiter) allow(key string) bool {
 // limitIP wraps a handler with a per-IP rate limit; 429 when exceeded.
 func (a *App) limitIP(l *IPLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if l == nil || l.allow(clientIP(r, a.TrustProxyHeaders)) {
+		if l == nil || l.allow(a.clientIP(r)) {
 			next(w, r)
 			return
 		}
@@ -110,17 +111,48 @@ func (a *App) limitIP(l *IPLimiter, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// clientIP extracts the client address. Behind the Cloudflare tunnel the
-// real client is in CF-Connecting-IP; trusting proxy headers is opt-in
-// (TrustProxyHeaders) so a directly-exposed instance can't be spoofed
-// around the limits.
-func clientIP(r *http.Request, trustProxy bool) string {
-	if trustProxy {
+// fromTrustedProxy reports whether r's TCP peer is an address the operator
+// declared as a proxy (TRUSTED_PROXIES). Only then may proxy headers be
+// believed: on any direct path they are attacker-settable (hardening design
+// C2). An empty list trusts nothing.
+func (a *App) fromTrustedProxy(r *http.Request) bool {
+	if len(a.TrustedProxies) == 0 {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	for _, p := range a.TrustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP extracts the client address for rate limits and forensic logs.
+// Proxy headers are believed only when the socket peer is a declared proxy
+// (TRUSTED_PROXIES): the LAST X-Forwarded-For entry first — Cloudflare and
+// Caddy-style proxies both place the real client at the end of the chain,
+// whatever they do with a client-supplied one, so a trusted proxy that
+// passes a spoofed CF-Connecting-IP through untouched cannot poison this —
+// then CF-Connecting-IP, then the socket peer. Without a trusted peer every
+// proxy header is ignored (hardening design C2).
+func (a *App) clientIP(r *http.Request) string {
+	if a.TrustProxyHeaders && a.fromTrustedProxy(r) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+				return last
+			}
+		}
 		if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
 			return ip
-		}
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			return strings.TrimSpace(strings.Split(xff, ",")[0])
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

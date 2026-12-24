@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -377,8 +378,10 @@ func TestIPLimiter(t *testing.T) {
 	if do("5.6.7.8") != 200 {
 		t.Error("other IP affected")
 	}
-	// TrustProxyHeaders reads CF-Connecting-IP.
+	// TrustProxyHeaders reads CF-Connecting-IP — but only from a peer the
+	// operator declared a proxy (hardening design C2).
 	app.TrustProxyHeaders = true
+	app.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	l2 := NewIPLimit(1, time.Minute)
 	h2 := app.limitIP(l2, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -472,6 +475,7 @@ func TestClientIPProxyTrustRecordsBothAddresses(t *testing.T) {
 	}
 	probe()
 	app.TrustProxyHeaders = true
+	app.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("203.0.113.9/32")}
 	probe()
 	lines := logLines(t, &buf)
 	if len(lines) < 2 {

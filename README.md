@@ -96,7 +96,7 @@ The important ones:
 | `DATA_DIR` | deployment choice | Where the SQLite database lives (the container uses `/data`) |
 | `TZ` | — | Timezone for timestamps |
 | `LOG_LEVEL` | `info` | Log verbosity |
-| `LOG_DIR` | unset | Append-only durable log copy on a mounted volume, identical lines to stdout; unset = stdout only |
+| `LOG_DIR` | unset | Append-only durable log copy on a mounted volume, identical lines to stdout; also holds the dedicated `access.log` (one line per request); unset = stdout only |
 | `SYNC_INTERVAL` | `15m` | Seerr + watch sync cadence |
 | `DATA_START_DATE` | all history | Optional sync cutoff, `YYYY-MM-DD` |
 | `OPTED_OUT_CAN_PLAY` | `0` | Let opted-out users play while their facts stay hidden |
@@ -106,6 +106,8 @@ The important ones:
 | `ROUND_QUESTIONS` | `5` | Questions per round before the recap (3..30) |
 | `REQUIRE_ADMIN_APPROVAL` | `0` | Park newly-synced users until an admin approves |
 | `TRUST_PROXY_HEADERS` | `0` | Trust `CF-Connecting-IP` for rate limits (Cloudflare tunnel) |
+| `TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs of peers allowed to supply proxy headers (`X-Forwarded-For` last entry, `CF-Connecting-IP`, `X-Forwarded-Proto`); unset = headers ignored, socket peer is the client. See [docs/trusted-proxies.md](docs/trusted-proxies.md) for deployment patterns |
+| `ACCESS_LOG_EXCLUDE_PROBES` | `0` | Skip access-log lines whose TCP peer is loopback (the container's own healthcheck probe); external traffic unaffected, limiters/security events unchanged |
 | `ADMIN_PLEX_USERNAMES` / `ADMIN_PLEX_IDS` | — | Bootstrap game admins; see Admin |
 | `SNITCHLIST_VERSION` | — | Image tag for `compose.release.yaml` (compose-only, not app config) |
 

@@ -11,9 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,6 +68,15 @@ type App struct {
 	// CF-Connecting-IP / X-Forwarded-For (deploy behind Cloudflare tunnel;
 	// off when the app is directly exposed).
 	TrustProxyHeaders bool
+	// TrustedProxies limits which TCP peers may supply proxy headers
+	// (hardening design C2); empty = trust none.
+	TrustedProxies []netip.Prefix
+	// AccessLogger receives the per-request access log line (hardening
+	// design C5); nil falls back to Log so no request trail is lost.
+	AccessLogger *slog.Logger
+	// AccessLogExcludeProbes skips access-log lines for loopback-peer
+	// requests (the container's own healthcheck probe); opt-in.
+	AccessLogExcludeProbes bool
 	// AuthLimiter and GlobalLimiter are per-IP blunt-force protection
 	// (§18.6). Nil disables.
 	AuthLimiter   *IPLimiter
@@ -153,11 +162,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /round/{id}/hint/same", a.requireSession(a.handleSameHint))
 	mux.HandleFunc("POST /round/{id}/about", a.requireSession(a.handleAbout))
 	mux.HandleFunc("POST /round/{id}/guess", a.requireSession(a.handleGuess))
-	staticSub, err := fs.Sub(staticFS, "static")
-	if err != nil {
-		panic(err) // embed path is a compile-time constant
-	}
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
+	mux.Handle("GET /static/", a.staticHandler())
 	// Middleware order (outermost first): logging → security headers →
 	// https enforcement → global IP limit → session/CSRF → panic recovery →
 	// routes.
@@ -167,7 +172,7 @@ func (a *App) Routes() http.Handler {
 	}
 	return logging(a,
 		securityHeaders(
-			httpsRedirect(a.AppURL, handler)))
+			a.httpsRedirect(handler)))
 }
 
 // ClientID exposes the stable Plex client identifier for the plexauth service.
@@ -282,7 +287,7 @@ func (a *App) handlePlexCallback(w http.ResponseWriter, r *http.Request) {
 				_ = a.Privacy.AuditEvent(r.Context(), 0, "login_rejected",
 					strconv.FormatInt(plexUser.ID, 10),
 					fmt.Sprintf("unknown plex account ip=%s ua=%s",
-						clientIP(r, a.TrustProxyHeaders), truncate(r.UserAgent(), 80)))
+						a.clientIP(r), truncate(r.UserAgent(), 80)))
 			}
 			a.render(w, r, "rejected.html", nil)
 			return

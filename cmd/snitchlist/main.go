@@ -90,6 +90,20 @@ func run() error {
 			log.Info("log file sink active", "path", filepath.Join(cfg.LogDir, logfile.Name))
 		}
 	}
+	// Dedicated access log (hardening design C5): one JSON line per request
+	// in its own file under LOG_DIR, so scanner volume never buries app
+	// events. Opt-in with LOG_DIR; failure degrades to request lines in the
+	// app log (web.App.AccessLogger nil → logging middleware fallback).
+	var accessLog *slog.Logger
+	if cfg.LogDir != "" {
+		if f, err := logfile.OpenAccess(cfg.LogDir); err != nil {
+			log.Warn("access log sink disabled; request lines go to the app log", "error", err)
+		} else {
+			defer f.Close()
+			accessLog = slog.New(slog.NewJSONHandler(f, &slog.HandlerOptions{Level: logLevel}))
+			log.Info("access log sink active", "path", filepath.Join(cfg.LogDir, logfile.AccessName))
+		}
+	}
 	// First line out the door is always the build identity (version, commit,
 	// branch, mode) — the ops trail for "what is actually deployed".
 	log.Info(version.Short())
@@ -143,6 +157,9 @@ func run() error {
 	app.OptedOutCanPlay = cfg.OptedOutCanPlay
 	app.RequireApproval = cfg.RequireApproval
 	app.TrustProxyHeaders = cfg.TrustProxyHeaders
+	app.TrustedProxies = cfg.TrustedProxies
+	app.AccessLogger = accessLog
+	app.AccessLogExcludeProbes = cfg.AccessLogExcludeProbes
 	// Per-IP blunt-force protection (§18.6): login endpoints get a tight
 	// limit; everything else a generous global cap.
 	app.AuthLimiter = web.NewIPLimit(20, time.Minute)

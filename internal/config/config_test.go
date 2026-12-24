@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -182,5 +183,33 @@ func TestLoadSourceFlexibility(t *testing.T) {
 	if _, err := load(getenvFrom(env2)); err == nil ||
 		!strings.Contains(err.Error(), "must be set together") {
 		t.Errorf("half seerr err = %v", err)
+	}
+}
+
+func TestParseTrustedProxies(t *testing.T) {
+	got, err := parseTrustedProxies("10.0.0.1, 172.16.0.0/12 ,fd00::1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.1/32"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("fd00::1/128"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("entry %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+	if got, err := parseTrustedProxies(""); err != nil || len(got) != 0 {
+		t.Errorf("empty = %v, %v", got, err)
+	}
+	for _, bad := range []string{"garbage", "10.0.0.1/33", "10.0.0.256"} {
+		if _, err := parseTrustedProxies(bad); err == nil {
+			t.Errorf("%q parsed without error", bad)
+		}
 	}
 }

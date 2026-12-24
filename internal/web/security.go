@@ -23,7 +23,7 @@ func (a *App) securityEvent(r *http.Request, event, detail string) {
 		"detail", detail,
 		"method", r.Method,
 		"path", r.URL.Path,
-		"ip", clientIP(r, a.TrustProxyHeaders),
+		"ip", a.clientIP(r),
 		"ip_peer", peer,
 		"ua", truncate(r.UserAgent(), 200),
 		"user", user,
@@ -54,16 +54,19 @@ func securityHeaders(next http.Handler) http.Handler {
 
 // httpsRedirect enforces HTTPS when APP_URL is an https:// URL (production
 // behind Caddy/Cloudflare tunnel). TLS is terminated upstream, so the check
-// is: not already https at the app layer AND not marked https by the proxy
-// (X-Forwarded-Proto). /healthz is exempt so container healthchecks over
-// plain http keep working.
-func httpsRedirect(appURL string, next http.Handler) http.Handler {
+// is: not already https at the app layer AND not marked https by a TRUSTED
+// proxy (X-Forwarded-Proto from a declared peer only — a direct caller
+// cannot opt out of the redirect by setting the header; hardening design
+// C2). /healthz is exempt so container healthchecks over plain http keep
+// working.
+func (a *App) httpsRedirect(next http.Handler) http.Handler {
+	appURL := a.AppURL
 	if !strings.HasPrefix(appURL, "https://") {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" || r.TLS != nil ||
-			r.Header.Get("X-Forwarded-Proto") == "https" {
+			(r.Header.Get("X-Forwarded-Proto") == "https" && a.fromTrustedProxy(r)) {
 			next.ServeHTTP(w, r)
 			return
 		}

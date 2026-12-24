@@ -120,7 +120,9 @@ func TestFooterCSFSafe(t *testing.T) {
 
 func TestHealthzReportsVersion(t *testing.T) {
 	db := openWebTestDB(t)
-	w := doHealth(db)
+	insertUser(t, db, 1, "Alice")
+	sess := sessionForUser(t, db)
+	w := doHealth(t, db, sess)
 	if !strings.Contains(w.Body.String(), `"version":"snitchlist`) {
 		t.Errorf("healthz body has no version field: %s", w.Body.String())
 	}
