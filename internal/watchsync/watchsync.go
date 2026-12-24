@@ -175,6 +175,30 @@ type keyMeta struct {
 	minEpYear int    // tv: earliest episode air year seen; 0 = unknown
 }
 
+// seasonMeta is what a history row says about its season, the fallback
+// when season metadata is gone (spec §17.2 increment 3).
+type seasonMeta struct {
+	title string // parent_title: "Season N" / "Specials"
+	index int    // parent_media_index: N, 0 for specials
+}
+
+// seasonFromHistory derives a season number from history alone. The title
+// must parse (same strict rule as metadata) AND agree with the index;
+// otherwise 0 (skip — a wrong season is a wrong fact).
+func seasonFromHistory(sm seasonMeta) int {
+	n, ok := parseSeasonTitle(sm.title)
+	switch {
+	case !ok:
+		return 0
+	case n == seasonSpecials && sm.index == 0:
+		return n
+	case n > 0 && n == sm.index:
+		return n
+	default:
+		return 0
+	}
+}
+
 // rowYear is the row's year, falling back to originally_available_at.
 func rowYear(r tautulli.HistoryRow) int {
 	if r.Year > 0 {
@@ -248,6 +272,7 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 	perKey := map[int]*agg{}
 	perUser := map[int64]map[int]*factAgg{}
 	meta := map[int]*keyMeta{}
+	seasons := map[int]seasonMeta{}
 	noShowKey := map[int]bool{}
 	start := 0
 	for page := 0; page < maxHistoryPages; page++ {
@@ -296,6 +321,9 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			switch {
 			case r.GrandparentRatingKey != 0 && r.ParentRatingKey != 0:
 				fk, show = int(r.ParentRatingKey), int(r.GrandparentRatingKey)
+				if _, seen := seasons[fk]; !seen {
+					seasons[fk] = seasonMeta{title: r.ParentTitle, index: int(r.ParentMediaIndex)}
+				}
 			case r.GrandparentRatingKey == 0 && r.RatingKey != 0:
 				fk = int(r.RatingKey) // movie
 			default:
@@ -401,10 +429,18 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			if _, done := seasonNums[fk]; done {
 				continue
 			}
+			if resolved[fa.show] == 0 {
+				continue // show unknown: no fact possible, skip the lookup
+			}
 			sec, err := s.mapSeason(ctx, fk)
 			if err != nil {
 				s.logger().Warn("season mapping failed", "key", fk, "error", err)
 				sec = 0
+			}
+			if sec == 0 {
+				// Season metadata gone (orphaned or re-keyed show): fall
+				// back to the history row's own season, cross-checked.
+				sec = seasonFromHistory(seasons[fk])
 			}
 			seasonNums[fk] = sec // 0 = failed/skip
 		}

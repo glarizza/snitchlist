@@ -324,3 +324,66 @@ func TestFailedKeysAreNegativelyCached(t *testing.T) {
 		t.Errorf("facts = %+v", facts)
 	}
 }
+
+// A recovered (orphaned) show still needs a season number. With season
+// metadata gone too, it comes from the history row's parent_title,
+// cross-checked against parent_media_index (spec §17.2 increment 3).
+func TestOrphanShowSeasonFromHistory(t *testing.T) {
+	db := testDB(t)
+	show := seedMediaYear(t, db, 930, "tv", "Invented Harbor", 2019)
+	seedUser(t, db, 1, 11, false)
+	f := &fakeTautulli{
+		history: []map[string]any{
+			rowEpT(5001, 5100, 5000, "Invented Harbor", "Season 2", 2, 2021, 1797000000, 11),
+			rowEpT(5002, 5100, 5000, "Invented Harbor", "Season 2", 2, 2021, 1797000100, 11),
+			rowEpT(5003, 5101, 5000, "Invented Harbor", "Specials", 0, 2020, 1797000200, 11),
+			// parent_title and parent_media_index disagree: never guess.
+			rowEpT(5004, 5102, 5000, "Invented Harbor", "Season 3", 4, 2022, 1797000300, 11),
+		},
+		errorKeys: map[int]bool{5000: true, 5100: true, 5101: true, 5102: true},
+	}
+	res, err := newSyncer(t, db, f).RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TitleMatched != 1 || res.FactsWritten != 2 {
+		t.Errorf("titleMatched %d facts %d, want 1/2", res.TitleMatched, res.FactsWritten)
+	}
+	got := map[int]int{} // season -> episodes
+	for _, fr := range watchedFacts(t, db) {
+		if fr.MediaID != show {
+			t.Errorf("fact for unexpected media %d", fr.MediaID)
+		}
+		got[fr.Season] = int(fr.Episodes.Int64)
+	}
+	if got[2] != 2 {
+		t.Errorf("season 2 episodes = %d, want 2 (facts %v)", got[2], got)
+	}
+	if _, ok := got[seasonSpecials]; !ok {
+		t.Errorf("specials fact missing (facts %v)", got)
+	}
+	if _, ok := got[3]; ok {
+		t.Errorf("wrote a season from disagreeing title/index (facts %v)", got)
+	}
+}
+
+// Seasons of a show that did not resolve can never produce a fact, so their
+// metadata is not looked up (saves daily failing lookups, spec §17.2).
+func TestSeasonsOfUnresolvedShowNotLookedUp(t *testing.T) {
+	db := testDB(t)
+	seedUser(t, db, 1, 11, false)
+	f := &fakeTautulli{
+		history: []map[string]any{
+			rowEp(6001, 6100, 6000, 1797000000, 11),
+			rowEp(6002, 6101, 6000, 1797000100, 11),
+		},
+		metaByKeys:   map[int][]string{6000: {"tmdb://999"}}, // not in catalog
+		seasonTitles: map[int]string{6100: "Season 1", 6101: "Season 2"},
+	}
+	if _, err := newSyncer(t, db, f).RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if hits := f.metaHits.Load(); hits != 1 {
+		t.Errorf("metadata lookups = %d, want 1 (show only, no seasons)", hits)
+	}
+}
