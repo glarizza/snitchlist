@@ -663,3 +663,18 @@ merging increments 2+3. Revisit after increment 3's live-copy validation.
   keep refusing? Current: refuse (never-guess).
 - Redeploy of the running instance needs owner go-ahead. After it, the first
   sync applies the same changes the copy showed; no separate backfill.
+
+### §17.6 Owner decisions on §17.5 (2026-12-23)
+- **Unknown-year TV matches: accept.** A unique TV title is accepted when
+  either the episode year or the catalog year is unknown. The guard still
+  rejects when both are known and the episodes predate the premiere (the
+  2023-vs-2024 case stays rejected). The owner recognizes the two affected
+  titles. **Accepted downside:** with no year there is no check against a
+  same-named show outside the catalog, so a future mismatch would be silent.
+  Mitigation: each such acceptance logs at **Info** ("orphan title match
+  accepted without year check", with key and media id), and the match is
+  cached in `plex_key_map`, so a wrong one can be found and deleted.
+  Expected effect on the live copy: titleMatched 110 → 112, titleRejected 3 → 1.
+- **Episode MAX-vs-union across re-keyed seasons:** acknowledged, stays deferred.
+- Analysis data (history dump, db copies) deleted from the scratchpad.
+- **Redeploy approved** for the local dev container to playtest.

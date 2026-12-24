@@ -909,10 +909,12 @@ const (
 
 // recoverByTitle resolves an orphaned key (Plex metadata unavailable) from
 // its history rows' own title/year. Movies match title+year; TV matches
-// title, then must pass the year guard: the earliest episode air year must
-// be >= the catalog show's year, and unknown years are refused (no
-// evidence, no guess — spec §17.2). A match is cached in plex_key_map and
-// the key's failure entry cleared, so later syncs resolve it from cache.
+// title, then must pass the year guard: when both years are known, the
+// earliest episode air year must be >= the catalog show's year. When either
+// is unknown, a unique title is accepted and logged at Info so it stays
+// visible (owner decision 20261223, spec §17.6). A match is cached in
+// plex_key_map and the key's failure entry cleared, so later syncs resolve
+// it from cache.
 func (s *Syncer) recoverByTitle(ctx context.Context, key int, m *keyMeta) (int, titleOutcome) {
 	if m == nil {
 		return 0, titleNoMatch
@@ -921,10 +923,18 @@ func (s *Syncer) recoverByTitle(ctx context.Context, key int, m *keyMeta) (int, 
 	if !ok {
 		return 0, titleNoMatch
 	}
-	if m.mediaType == "tv" && (m.minEpYear == 0 || catYear == 0 || m.minEpYear < catYear) {
-		s.logger().Debug("orphan title match rejected by year guard",
-			"key", key, "media_id", id, "episode_year", m.minEpYear, "catalog_year", catYear)
-		return 0, titleRejected
+	if m.mediaType == "tv" {
+		switch {
+		case m.minEpYear != 0 && catYear != 0 && m.minEpYear < catYear:
+			s.logger().Debug("orphan title match rejected by year guard",
+				"key", key, "media_id", id, "episode_year", m.minEpYear, "catalog_year", catYear)
+			return 0, titleRejected
+		case m.minEpYear == 0 || catYear == 0:
+			// No year evidence either way: accepted on the unique title.
+			// Info, not Debug — this is the one match the guard can't check.
+			s.logger().Info("orphan title match accepted without year check",
+				"key", key, "media_id", id, "episode_year", m.minEpYear, "catalog_year", catYear)
+		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := s.DB.ExecContext(ctx,

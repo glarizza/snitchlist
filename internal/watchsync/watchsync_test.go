@@ -629,13 +629,16 @@ func TestOrphanAmbiguousTitleSkipped(t *testing.T) {
 }
 
 // TV titles carry no show year, so a unique title could still be a
-// different same-named show. Accept only when the earliest episode air year
-// is >= the catalog show's year; unknown years are rejected (§17.2).
+// different same-named show. When both years are known, the earliest episode
+// air year must be >= the catalog show's year. When either is unknown there
+// is no evidence against the match, and a unique title is accepted
+// (owner decision 20261223, §17.6).
 func TestOrphanShowYearGuard(t *testing.T) {
 	db := testDB(t)
 	seedMediaYear(t, db, 920, "tv", "Fresh Reboot", 2016)
 	seedMediaYear(t, db, 921, "tv", "Steady Show", 2019)
 	seedMediaYear(t, db, 922, "tv", "Yearless Show", 2019)
+	seedMediaYear(t, db, 923, "tv", "Undated Catalog Show", nil)
 	seedUser(t, db, 1, 11, false)
 	f := &fakeTautulli{
 		history: []map[string]any{
@@ -644,18 +647,20 @@ func TestOrphanShowYearGuard(t *testing.T) {
 			// Aired 2019/2021 — consistent: accept.
 			rowEpT(2001, 2002, 2000, "Steady Show", "Season 1", 1, 2019, 1797000100, 11),
 			rowEpT(2003, 2004, 2000, "Steady Show", "Season 2", 2, 2021, 1797000200, 11),
-			// No episode year at all: no evidence, reject.
+			// No episode year at all: no evidence against, accept.
 			rowEpT(3001, 3002, 3000, "Yearless Show", "Season 1", 1, "", 1797000300, 11),
+			// Catalog row has no year: no evidence against, accept.
+			rowEpT(7001, 7002, 7000, "Undated Catalog Show", "Season 1", 1, 2010, 1797000400, 11),
 		},
-		errorKeys: map[int]bool{1000: true, 2000: true, 3000: true, 1002: true,
-			2002: true, 2004: true, 3002: true},
+		errorKeys: map[int]bool{1000: true, 2000: true, 3000: true, 7000: true,
+			1002: true, 2002: true, 2004: true, 3002: true, 7002: true},
 	}
 	res, err := newSyncer(t, db, f).RunOnce(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.TitleMatched != 1 || res.TitleRejected != 2 {
-		t.Errorf("titleMatched %d rejected %d, want 1/2", res.TitleMatched, res.TitleRejected)
+	if res.TitleMatched != 3 || res.TitleRejected != 1 {
+		t.Errorf("titleMatched %d rejected %d, want 3/1", res.TitleMatched, res.TitleRejected)
 	}
 	var mapped []int
 	rows, _ := db.Query(`SELECT plex_key FROM plex_key_map ORDER BY plex_key`)
@@ -665,8 +670,8 @@ func TestOrphanShowYearGuard(t *testing.T) {
 		mapped = append(mapped, k)
 	}
 	rows.Close()
-	if len(mapped) != 1 || mapped[0] != 2000 {
-		t.Errorf("plex_key_map keys = %v, want [2000]", mapped)
+	if len(mapped) != 3 || mapped[0] != 2000 || mapped[1] != 3000 || mapped[2] != 7000 {
+		t.Errorf("plex_key_map keys = %v, want [2000 3000 7000]", mapped)
 	}
 }
 
