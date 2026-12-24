@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/glarizza/snitchlist/internal/store"
 	"github.com/glarizza/snitchlist/internal/tautulli"
@@ -392,5 +393,57 @@ func TestParseSeasonTitleSpecials(t *testing.T) {
 	}
 	if _, ok := parseSeasonTitle("Behind the Scenes"); ok {
 		t.Error("unknown title parsed")
+	}
+}
+
+// F1 accounting (spec 20261223-watch-sync-completeness §6.3): one sync must
+// account for every history row and every unmapped key, so the match rate is
+// measurable and each loss path is visible in the Result.
+func TestWatchSyncAccountsEveryLossPath(t *testing.T) {
+	db := testDB(t)
+	seedMedia(t, db, 550, "movie", "Fight Club") // only key 100 resolves
+	seedUser(t, db, 1, 11, false)                // Alice, active
+	// Pre-seed a negative-cache entry so key 500 is skipped without a lookup.
+	if _, err := db.Exec(`INSERT INTO key_failures (plex_key, failed_at) VALUES (?, ?)`,
+		500, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeTautulli{
+		history: []map[string]any{
+			row(100, 0, "movie", 1797000000, 11), // maps to media 550
+			row(200, 0, "movie", 1797000100, 11), // no tmdb guid -> no_tmdb
+			row(300, 0, "movie", 1797000200, 11), // tmdb 999, no media row -> media_unknown
+			row(400, 0, "movie", 1797000300, 11), // metadata 400s -> api_error
+			row(500, 0, "movie", 1797000400, 11), // negatively cached -> neg_cached
+		},
+		metaByKeys: map[int][]string{
+			100: {"tmdb://550"},
+			300: {"tmdb://999"},
+			// 200 deliberately absent -> empty guids -> no_tmdb
+		},
+		errorKeys: map[int]bool{400: true},
+	}
+	s := newSyncer(t, db, f)
+	res, err := s.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.HistoryRows != 5 || res.RecordsTotal != 5 {
+		t.Errorf("rows/total = %d/%d, want 5/5", res.HistoryRows, res.RecordsTotal)
+	}
+	if res.DistinctKeys != 5 || res.KeysMapped != 1 || res.KeysUnmapped != 4 {
+		t.Errorf("keys = distinct %d mapped %d unmapped %d, want 5/1/4",
+			res.DistinctKeys, res.KeysMapped, res.KeysUnmapped)
+	}
+	if res.SkipNegCached != 1 || res.SkipNoTMDB != 1 ||
+		res.SkipMediaUnknown != 1 || res.SkipAPIError != 1 {
+		t.Errorf("skip paths = neg %d noTMDB %d unknown %d apiErr %d, want 1/1/1/1",
+			res.SkipNegCached, res.SkipNoTMDB, res.SkipMediaUnknown, res.SkipAPIError)
+	}
+	// Fact coverage: 5 (user, fact) pairs attempted for the active user, only
+	// the resolved movie written.
+	if res.FactsAttempted != 5 || res.FactsWritten != 1 {
+		t.Errorf("facts = attempted %d written %d, want 5/1",
+			res.FactsAttempted, res.FactsWritten)
 	}
 }

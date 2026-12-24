@@ -41,12 +41,27 @@ type Syncer struct {
 	PageSize     int
 }
 
-// Result reports what one watch sync did.
+// Result reports what one watch sync did. The accounting fields make the
+// sync's match rate measurable (spec 20261223-watch-sync-completeness §6.3):
+// RecordsTotal vs HistoryRows shows whether paging fetched everything
+// Tautulli reports; DistinctKeys/KeysMapped/KeysUnmapped give the key match
+// rate; the Skip* counters say WHY unmapped keys were skipped; FactsAttempted
+// vs FactsWritten gives fact coverage.
 type Result struct {
-	HistoryRows  int
-	KeysMapped   int
-	MediaUpdated int
-	FactsWritten int
+	HistoryRows    int
+	RecordsTotal   int // Tautulli's recordsTotal for get_history
+	DistinctKeys   int // distinct top-level rating keys in history
+	KeysMapped     int
+	KeysUnmapped   int // DistinctKeys - KeysMapped
+	MediaUpdated   int
+	FactsWritten   int
+	FactsAttempted int // (user, fact-key) pairs attempted for active users
+
+	// Why an unmapped key was skipped (one per unmapped key).
+	SkipNegCached    int // last metadata failure within keyFailureTTL
+	SkipNoTMDB       int // metadata carried no tmdb:// guid
+	SkipMediaUnknown int // tmdb id resolved but no matching media row
+	SkipAPIError     int // mapping hit an error (metadata call or DB)
 }
 
 func nullIfNegOne(n int) any {
@@ -187,6 +202,7 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			s.recordError(err)
 			return res, fmt.Errorf("history page %d: %w", page, err)
 		}
+		res.RecordsTotal = total
 		for _, r := range rows {
 			res.HistoryRows++
 			key := int(r.RatingKey)
@@ -253,6 +269,8 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		}
 	}
 
+	res.DistinctKeys = len(perKey)
+
 	// 2. PHASE A — resolve Plex keys → media rows (network-bound,
 	//    autocommit per cache write). This runs OUTSIDE the application
 	//    transaction on purpose: metadata lookups are slow (throttled),
@@ -262,10 +280,19 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 	mediaAgg := map[int]*agg{}
 	resolved := map[int]int{} // plex key → media id (0 = failed/unknown)
 	for key, a := range perKey {
-		mediaID, err := s.mapKey(ctx, key)
+		mediaID, skip, err := s.mapKey(ctx, key)
 		if err != nil {
 			s.logger().Warn("key mapping failed", "key", key, "error", err)
+			res.SkipAPIError++
 			continue
+		}
+		switch skip {
+		case keySkipNegCached:
+			res.SkipNegCached++
+		case keySkipNoTMDB:
+			res.SkipNoTMDB++
+		case keySkipMediaUnknown:
+			res.SkipMediaUnknown++
 		}
 		resolved[key] = mediaID
 		if mediaID == 0 {
@@ -402,12 +429,13 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		s.recordError(err)
 		return res, err
 	}
-	facts, err := s.writeFacts(ctx, tx, perUser, plexToUser, optedOut, resolved, seasonNums, ts)
+	facts, attempted, err := s.writeFacts(ctx, tx, perUser, plexToUser, optedOut, resolved, seasonNums, ts)
 	if err != nil {
 		s.recordError(err)
 		return res, err
 	}
 	res.FactsWritten = facts
+	res.FactsAttempted = attempted
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM user_watched WHERE synced_at <> ?`, ts); err != nil {
 		s.recordError(err)
@@ -419,11 +447,17 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		return res, err
 	}
 
+	res.KeysUnmapped = res.DistinctKeys - res.KeysMapped
 	_ = store.SetSetting(s.DB, settingLastOK, now.Format(time.RFC3339))
 	_ = store.SetSetting(s.DB, settingError, "")
 	s.logger().Info("watch sync complete",
-		"historyRows", res.HistoryRows, "keysMapped", res.KeysMapped, "media", res.MediaUpdated,
-		"facts", res.FactsWritten)
+		"historyRows", res.HistoryRows, "recordsTotal", res.RecordsTotal,
+		"distinctKeys", res.DistinctKeys, "keysMapped", res.KeysMapped,
+		"keysUnmapped", res.KeysUnmapped,
+		"skipNegCached", res.SkipNegCached, "skipNoTMDB", res.SkipNoTMDB,
+		"skipMediaUnknown", res.SkipMediaUnknown, "skipAPIError", res.SkipAPIError,
+		"media", res.MediaUpdated,
+		"factsAttempted", res.FactsAttempted, "facts", res.FactsWritten)
 	return res, nil
 }
 
@@ -456,16 +490,18 @@ func parseSeasonTitle(title string) (int, bool) {
 	return 0, false
 }
 
-// writeFacts upserts (user, season/movie) facts and returns how many were
-// written. PURE SQL — key/season resolution happens in phase A (the
-// resolved / seasonNums maps are passed in), so this runs inside the short
-// phase-B transaction without any network calls. Movies land at season 0
-// (the primary-key sentinel).
+// writeFacts upserts (user, season/movie) facts and reports how many were
+// written and how many (user, fact-key) pairs were attempted for active
+// users, so fact coverage (written/attempted) is measurable. PURE SQL —
+// key/season resolution happens in phase A (the resolved / seasonNums maps
+// are passed in), so this runs inside the short phase-B transaction without
+// any network calls. Movies land at season 0 (the primary-key sentinel).
 func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
 	perUser map[int64]map[int]*factAgg,
 	plexToUser map[int64]int, optedOut map[int]bool,
-	resolved map[int]int, seasonNums map[int]int, ts string) (int, error) {
+	resolved map[int]int, seasonNums map[int]int, ts string) (int, int, error) {
 	written := 0
+	attempted := 0
 	upsert := func(uid, mediaID, season int, episodes any, first, last time.Time) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO user_watched
@@ -490,6 +526,7 @@ func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
 			continue
 		}
 		for factKey, fa := range facts {
+			attempted++
 			var mediaID, season int
 			var episodes any
 			if fa.show == 0 {
@@ -512,12 +549,12 @@ func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
 				episodes = len(fa.episodes)
 			}
 			if err := upsert(uid, mediaID, season, episodes, fa.first, fa.last); err != nil {
-				return written, fmt.Errorf("upsert user_watched: %w", err)
+				return written, attempted, fmt.Errorf("upsert user_watched: %w", err)
 			}
 			written++
 		}
 	}
-	return written, nil
+	return written, attempted, nil
 }
 
 // mapSeason resolves a season rating key to its season number, caching the
@@ -610,14 +647,42 @@ func (s *Syncer) clearKeyFailure(ctx context.Context, key int) {
 	_, _ = s.DB.ExecContext(ctx, `DELETE FROM key_failures WHERE plex_key = ?`, key)
 }
 
+// keySkip explains why mapKey returned media id 0. Exactly one reason is
+// reported per unmapped key so the sync can account for every loss path
+// (spec 20261223-watch-sync-completeness §6.3 / F1).
+type keySkip int
+
+const (
+	keySkipNone         keySkip = iota // key resolved to a media id
+	keySkipNegCached                   // skipped: last failure within keyFailureTTL
+	keySkipNoTMDB                      // skipped: metadata had no tmdb:// guid
+	keySkipMediaUnknown                // skipped: tmdb id has no matching media row
+	keySkipAPIError                    // failed: metadata lookup or DB error
+)
+
+func (k keySkip) String() string {
+	switch k {
+	case keySkipNegCached:
+		return "neg_cached"
+	case keySkipNoTMDB:
+		return "no_tmdb"
+	case keySkipMediaUnknown:
+		return "media_unknown"
+	case keySkipAPIError:
+		return "api_error"
+	default:
+		return "mapped"
+	}
+}
+
 // mapKey resolves a Plex rating key to a media id, using plex_key_map as a
 // cache and Tautulli metadata GUIDs as the bridge. Returns 0 when the key
-// maps to no known media (it is not cached, so a later Seerr sync that adds
-// the media can pick it up). Runs on the pool (autocommit) — never inside
-// the phase-B transaction.
-func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
+// maps to no known media, along with the reason (it is not cached, so a
+// later Seerr sync that adds the media can pick it up). Runs on the pool
+// (autocommit) — never inside the phase-B transaction.
+func (s *Syncer) mapKey(ctx context.Context, key int) (int, keySkip, error) {
 	if s.keyRecentlyFailed(ctx, key) {
-		return 0, nil
+		return 0, keySkipNegCached, nil
 	}
 	var mediaID int
 	var mediaType string
@@ -625,21 +690,21 @@ func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
 		`SELECT media_id, media_type FROM plex_key_map WHERE plex_key = ?`, key).
 		Scan(&mediaID, &mediaType)
 	if err == nil {
-		return mediaID, nil
+		return mediaID, keySkipNone, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 
 	guids, err := s.Client.MetadataGUIDs(ctx, key)
 	if err != nil {
 		s.recordKeyFailure(ctx, key)
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 	s.clearKeyFailure(ctx, key)
 	tmdbID := tautulli.TMDBID(guids)
 	if tmdbID == 0 {
-		return 0, nil
+		return 0, keySkipNoTMDB, nil
 	}
 	// Decide type by what exists in our media table. Episode rollups
 	// (grandparent keys) are TV; direct plays are movies. When both exist
@@ -649,7 +714,7 @@ func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
 		`SELECT EXISTS(SELECT 1 FROM media WHERE tmdb_id=? AND media_type='movie'),
 		        EXISTS(SELECT 1 FROM media WHERE tmdb_id=? AND media_type='tv')`,
 		tmdbID, tmdbID).Scan(&movieExists, &tvExists); err != nil {
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 	switch {
 	case movieExists && !tvExists:
@@ -657,16 +722,16 @@ func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
 	case tvExists:
 		mediaType = "tv"
 	default:
-		return 0, nil // unknown media; don't cache
+		return 0, keySkipMediaUnknown, nil // unknown media; don't cache
 	}
 
 	err = s.DB.QueryRowContext(ctx,
 		`SELECT id FROM media WHERE tmdb_id = ? AND media_type = ?`, tmdbID, mediaType).Scan(&mediaID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
+			return 0, keySkipMediaUnknown, nil
 		}
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := s.DB.ExecContext(ctx,
@@ -675,15 +740,15 @@ func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
 		 ON CONFLICT(plex_key) DO UPDATE SET media_id = excluded.media_id,
 		 (media_type) = excluded.media_type, synced_at = excluded.synced_at`,
 		key, mediaID, mediaType, now); err != nil {
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 	// Pace metadata lookups (~5/s).
 	select {
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return 0, keySkipAPIError, ctx.Err()
 	case <-time.After(s.throttle()):
 	}
-	return mediaID, nil
+	return mediaID, keySkipNone, nil
 }
 
 func (s *Syncer) recordError(err error) {
