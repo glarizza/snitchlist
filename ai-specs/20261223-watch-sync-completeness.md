@@ -396,3 +396,98 @@ no normalization).
 
 **Conclusion:** orphaned-but-cataloged watches ARE recoverable via exact
 title/year/type match. This is the fix to implement (§15.4).
+
+---
+
+## §16 — Orphan-Recovery Implementation Plan (owner-approved 2026-12-24)
+
+**Owner decisions:** (1) **reuse `plex_key_map`** to cache title-matched keys
+(no new migration — its schema `plex_key, media_id, media_type, synced_at` fits).
+(2) **Normalization = minimal**: `TRIM` whitespace on both sides only; NO
+case-folding, NO punctuation-stripping, NO fuzzy. Exact match proved clean
+(§15.6, 0 ambiguous); fuzzy risks wrong matches vs the never-guess rule.
+
+**Goal:** recover orphaned-but-cataloged watches by matching the history row's
+own `title`/`year`/`media_type` (denormalized by Tautulli at play time) to our
+`media` catalog when `get_metadata` is dead. Proven viable: 115 keys / 637
+events, 0 ambiguous (§15.6).
+
+### §16.1 Required code changes
+
+**A. `internal/tautulli/client.go` — extend `HistoryRow`.** It currently parses
+only `rating_key, parent_rating_key, grandparent_rating_key, media_type, date,
+user_id`. ADD: `Title string \`json:"title"\``, `Year int \`json:"year"\``,
+`GrandparentTitle string \`json:"grandparent_title"\``, `ParentTitle string
+\`json:"parent_title"\``. (API sends these; year is a number, titles strings,
+empty for movies' parent/grandparent.)
+
+**B. `internal/watchsync/watchsync.go` — capture metadata during paging.** In
+`RunOnce`'s paging loop (which builds `perKey`/`perUser`), also build a
+`keyMeta map[int]rowMeta{title string; year int; mediaType string; seasonTitle
+string}` keyed by the relevant rating key: movies → `rating_key` gets
+`(title, year, "movie")`; episodes → `grandparent_rating_key` gets
+`(grandparent_title, 0, "tv")` and `parent_rating_key` gets the season title
+(`parent_title`).
+
+**C. `internal/watchsync/watchsync.go` — add `matchMediaByTitle`.**
+```go
+// Returns the media id ONLY when exactly one row matches (never guess).
+func (s *Syncer) matchMediaByTitle(ctx context.Context, title string, year int,
+    mediaType string) (int, bool)
+```
+Query `SELECT id FROM media WHERE TRIM(title)=TRIM(?) AND media_type=?` (plus
+`AND year=?` when `mediaType=="movie"` and `year!=0`). Return `(id,true)` iff
+exactly one row; else `(0,false)`.
+
+**D. Wire into PHASE A (`RunOnce` key loop).** After `mapKey` returns
+`mediaID==0`, look up `keyMeta[key]`; call `matchMediaByTitle`. On success:
+set `resolved[key]=mediaID`, **`clearKeyFailure(key)`** (a resolvable key must
+not stay negatively cached — else the 24h TTL shadows the new cache), and
+**INSERT/UPSERT into `plex_key_map`** (owner's reuse choice). Increment a new
+`Result.TitleMatched` counter. On failure, behave as today (skip).
+
+**E. TV seasons.** In the `seasonNums` pre-resolve loop, when `mapSeason` yields
+0/error, fall back to `parseSeasonTitle(keyMeta[fk].seasonTitle)` so an
+orphaned season still gets its number from `parent_title` ("Season N" → N;
+"Specials" → seasonSpecials). `parseSeasonTitle` already exists (watchsync.go
+~L478).
+
+**F. Accounting.** Add `TitleMatched int` to `Result`; include it in the
+"watch sync complete" log line (consistent with F1 observability).
+
+### §16.2 Test plan (TDD — repo rule; write tests first)
+- Extend `fakeTautulli` + `row`/`rowEp` helpers (watchsync_test.go) to emit
+  `title`/`year`/`grandparent_title`/`parent_title`.
+- `matchMediaByTitle`: unique→id; zero→false; **two rows same title→false**
+  (ambiguous must skip).
+- RunOnce integration: orphaned key (metadata 400s via `errorKeys`) whose title
+  matches a seeded media row uniquely → `user_watched` fact written, key cached
+  in `plex_key_map`, `Result.TitleMatched==1`. Ambiguous title → no fact.
+  Not-in-catalog → no fact.
+- TV: episode whose show key is orphaned + `parent_title="Season 2"` → fact at
+  the right season.
+- Caching: a second `RunOnce` hits `plex_key_map` (no re-match; assert via
+  `metaHits` / that `matchMediaByTitle` is not re-invoked).
+- All existing watchsync tests must stay green.
+
+### §16.3 Constraints & current state
+- Gates before commit: `make test` (vet + `-race ./...`) AND `make vuln`.
+- Signed commits via `GIT_CONFIG_GLOBAL=/Users/glarizza/.gitconfig-harness`.
+- **No push / no PR** (owner hold). Redeploy + any live-db backfill need explicit
+  owner approval (service/data change rule).
+- Privacy: `user_watched` grain unchanged (user, season/movie → watched);
+  title-matching stores no new user-identifying data.
+- Never-guess: only an exactly-one title match is accepted.
+- State: branch `feat/custom-game`, HEAD `0fdd2db`, tree clean, VERSION 0.21.0,
+  not pushed. Deployed container is `0.21.0/ef8112b` (PRE-fix). Suggested commit
+  sequence: (1) HistoryRow fields + matchMediaByTitle + unit tests; (2) paging
+  capture + PHASE A wiring + integration tests; (3) TV season fallback +
+  caching + accounting. Commit each increment green.
+
+### §16.4 Out of scope (deliberately deferred)
+- The **274 no-match keys** (watched but never in the Seerr catalog) — would
+  need catalog auto-expansion from watch rows; separate feature.
+- The **~2,550 Tautulli-filtered rows** (§15.5) — a Tautulli-side filter
+  question, not sync code.
+- Analysis dumps lived in `/tmp/snitchdump/` (ephemeral, personal data);
+  conclusions are captured here — they are NOT needed to implement.
