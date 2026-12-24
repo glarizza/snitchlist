@@ -371,3 +371,28 @@ Deeper probing of the `get_history` pagination metadata resolved §15.1 precisel
 - Implication: the fetch channel is **not** a loss source for our sync. The real
   fixable loss remains §15.2 (orphaned content, recoverable via title match).
   Whether the ~2,550 *should* be synced is a separate Tautulli-filter question.
+
+### §15.6 — HYPOTHESIS PROVEN: exact title-match recovers orphaned watches
+Proved the §15.4 recovery approach at scale: dumped the full history (7,765
+rows), the media catalog (728), and the mapped-key set (385), then matched each
+unmapped watch key's history-row title/year/type against the catalog (exact,
+no normalization).
+
+- **MOVIE keys:** 134 unmapped → **50 recoverable** (exactly 1 media match),
+  84 not in catalog, **0 ambiguous**. 75 watch events recovered.
+- **TV SHOW keys:** 255 unmapped → **65 recoverable**, 190 not in catalog,
+  **0 ambiguous**. **562 watch events** recovered.
+- Total **115 keys / 637 watch events recoverable, ZERO ambiguous matches** —
+  the exactly-one-match rule guarantees we never guess (§15.4 discipline holds).
+- **Owner-flagged titles confirmed:** Running Man key 43925 → media 407 (exact,
+  unique); Junk or Jackpot? show key 45563 → media 329 (exact, unique), with
+  `parent_title="Season 1"` supplying the season number. (Avicii-My-Last-Show has
+  no watch row — it was a matchup subject, not necessarily watched.)
+- TV season numbers are recoverable from the history row's `parent_title`
+  ("Season N"), so TV facts are writable without Plex metadata.
+- The 274 no-match keys (84 movies + 190 shows) are genuinely absent from the
+  Seerr catalog (year-agnostic matching also finds nothing); tracking those needs
+  catalog expansion — a separate question.
+
+**Conclusion:** orphaned-but-cataloged watches ARE recoverable via exact
+title/year/type match. This is the fix to implement (§15.4).
