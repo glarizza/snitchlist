@@ -460,22 +460,233 @@ func TestMatchMediaByTitle(t *testing.T) {
 	s := &Syncer{DB: db}
 	ctx := context.Background()
 
-	if id, ok := s.matchMediaByTitle(ctx, "Unique Movie", 2020, "movie"); !ok || id == 0 {
-		t.Errorf("unique movie match = (%d,%v), want a real id", id, ok)
+	if id, yr, ok := s.matchMediaByTitle(ctx, "Unique Movie", 2020, "movie"); !ok || id == 0 || yr != 2020 {
+		t.Errorf("unique movie match = (%d,%d,%v), want a real id and catalog year 2020", id, yr, ok)
 	}
-	if _, ok := s.matchMediaByTitle(ctx, "No Such Title", 2020, "movie"); ok {
+	if _, _, ok := s.matchMediaByTitle(ctx, "No Such Title", 2020, "movie"); ok {
 		t.Error("zero match must be false")
 	}
-	if _, ok := s.matchMediaByTitle(ctx, "Dup Title", 2020, "movie"); ok {
+	if _, _, ok := s.matchMediaByTitle(ctx, "Dup Title", 2020, "movie"); ok {
 		t.Error("ambiguous match (2 rows) must be false — never guess")
 	}
-	if _, ok := s.matchMediaByTitle(ctx, "Spaced Title", 2020, "movie"); !ok {
+	if _, _, ok := s.matchMediaByTitle(ctx, "Spaced Title", 2020, "movie"); !ok {
 		t.Error("trim normalization failed for padded title")
 	}
-	if _, ok := s.matchMediaByTitle(ctx, "Unique Show", 0, "tv"); !ok {
+	if _, _, ok := s.matchMediaByTitle(ctx, "Unique Show", 0, "tv"); !ok {
 		t.Error("unique tv match failed")
 	}
-	if _, ok := s.matchMediaByTitle(ctx, "Unique Movie", 1999, "movie"); ok {
+	if _, _, ok := s.matchMediaByTitle(ctx, "", 0, "tv"); ok {
+		t.Error("empty title must never match")
+	}
+	if _, _, ok := s.matchMediaByTitle(ctx, "Unique Movie", 1999, "movie"); ok {
 		t.Error("movie match with wrong year must be false (year narrows movies)")
+	}
+}
+
+// rowMovieT is a movie row carrying the title/year Tautulli denormalizes at
+// play time (live shape: grandparent key "" for movies).
+func rowMovieT(key int, title string, year any, date int64, userID int64) map[string]any {
+	r := row(key, 0, "movie", date, userID)
+	r["grandparent_rating_key"] = ""
+	r["title"], r["year"] = title, year
+	return r
+}
+
+// rowEpT is an episode row with its show title, season title/index, and
+// episode air year ("" when Tautulli doesn't know it).
+func rowEpT(key, parent, gp int, show, season string, seasonIdx int, year any,
+	date int64, userID int64) map[string]any {
+	r := rowEp(key, parent, gp, date, userID)
+	r["grandparent_title"], r["parent_title"] = show, season
+	r["parent_media_index"], r["year"] = seasonIdx, year
+	r["title"] = "An Episode"
+	return r
+}
+
+func seedMediaYear(t *testing.T, db *sql.DB, tmdbID int, mediaType, title string, year any) int {
+	t.Helper()
+	res, err := db.Exec(`INSERT INTO media (tmdb_id, media_type, title, year, meta_synced_at)
+		VALUES (?, ?, ?, ?, '2026-12-11T00:00:00Z')`, tmdbID, mediaType, title, year)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return int(id)
+}
+
+// Orphan recovery (spec §16 as revised by §17.2): when Plex metadata is gone
+// (metadata errors, or the key is negatively cached), the history row's own
+// title/year resolves the key, the match is cached in plex_key_map, the
+// failure entry is cleared, and the user's fact is written.
+func TestOrphanMovieRecoveredByTitle(t *testing.T) {
+	db := testDB(t)
+	chase := seedMediaYear(t, db, 701, "movie", "The Made-Up Chase", 2025)
+	quiet := seedMediaYear(t, db, 702, "movie", "A Quiet Invented Place", 2018)
+	seedUser(t, db, 1, 11, false)
+	// Key 501 is already negatively cached: no lookup, straight to fallback.
+	if _, err := db.Exec(`INSERT INTO key_failures (plex_key, failed_at) VALUES (?, ?)`,
+		501, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeTautulli{
+		history: []map[string]any{
+			rowMovieT(500, "The Made-Up Chase", 2025, 1797000000, 11),    // metadata errors
+			rowMovieT(501, "A Quiet Invented Place", "", 1797000100, 11), // neg-cached, "" year
+		},
+		errorKeys: map[int]bool{500: true, 501: true},
+	}
+	s := newSyncer(t, db, f)
+	res, err := s.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TitleMatched != 2 || res.KeysMapped != 2 || res.KeysUnmapped != 0 {
+		t.Errorf("titleMatched %d mapped %d unmapped %d, want 2/2/0",
+			res.TitleMatched, res.KeysMapped, res.KeysUnmapped)
+	}
+	if res.SkipAPIError != 0 || res.SkipNegCached != 0 {
+		t.Errorf("recovered keys still counted as skips: apiErr %d neg %d",
+			res.SkipAPIError, res.SkipNegCached)
+	}
+	got := map[int]bool{}
+	for _, fr := range watchedFacts(t, db) {
+		got[fr.MediaID] = true
+	}
+	if !got[chase] || !got[quiet] {
+		t.Errorf("facts = %v, want media %d and %d", got, chase, quiet)
+	}
+	var cached, failures int
+	db.QueryRow(`SELECT count(*) FROM plex_key_map WHERE plex_key IN (500, 501)`).Scan(&cached)
+	db.QueryRow(`SELECT count(*) FROM key_failures WHERE plex_key IN (500, 501)`).Scan(&failures)
+	if cached != 2 || failures != 0 {
+		t.Errorf("plex_key_map %d (want 2), key_failures %d (want 0)", cached, failures)
+	}
+	// Second pass resolves from plex_key_map: no metadata lookups at all.
+	hits := f.metaHits.Load()
+	res2, err := s.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.metaHits.Load() != hits {
+		t.Errorf("cached title match re-fetched metadata: %d -> %d", hits, f.metaHits.Load())
+	}
+	if res2.KeysMapped != 2 || res2.TitleMatched != 0 || res2.FactsWritten != 2 {
+		t.Errorf("second pass = %+v, want 2 mapped from cache, 0 title matches, 2 facts", res2)
+	}
+}
+
+// When metadata ANSWERED, its answer wins: a key whose TMDB id is not in the
+// catalog (or that carries no tmdb guid) must never be title-matched, even
+// when a same-titled catalog row exists. Live case: an older show sharing its
+// title with a reboot in the catalog (§17.1 C4).
+func TestTitleFallbackNotUsedWhenMetadataAnswered(t *testing.T) {
+	db := testDB(t)
+	seedMediaYear(t, db, 900, "movie", "Same Name Story", 2020)
+	seedUser(t, db, 1, 11, false)
+	f := &fakeTautulli{
+		history: []map[string]any{
+			rowMovieT(600, "Same Name Story", 2020, 1797000000, 11), // tmdb 999: not ours
+			rowMovieT(601, "Same Name Story", 2020, 1797000100, 11), // no tmdb guid
+		},
+		metaByKeys: map[int][]string{600: {"tmdb://999"}, 601: {"imdb://tt0000001"}},
+	}
+	s := newSyncer(t, db, f)
+	res, err := s.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TitleMatched != 0 || res.KeysMapped != 0 {
+		t.Errorf("titleMatched %d mapped %d, want 0/0 (metadata answered)", res.TitleMatched, res.KeysMapped)
+	}
+	if res.SkipMediaUnknown != 1 || res.SkipNoTMDB != 1 {
+		t.Errorf("skips unknown %d noTMDB %d, want 1/1", res.SkipMediaUnknown, res.SkipNoTMDB)
+	}
+	if facts := watchedFacts(t, db); len(facts) != 0 {
+		t.Errorf("facts written from a title match that metadata contradicted: %+v", facts)
+	}
+}
+
+// Ambiguous titles never resolve (never guess).
+func TestOrphanAmbiguousTitleSkipped(t *testing.T) {
+	db := testDB(t)
+	seedMediaYear(t, db, 910, "movie", "Twice Told", 2020)
+	seedMediaYear(t, db, 911, "movie", "Twice Told", 2020)
+	seedUser(t, db, 1, 11, false)
+	f := &fakeTautulli{
+		history:   []map[string]any{rowMovieT(610, "Twice Told", 2020, 1797000000, 11)},
+		errorKeys: map[int]bool{610: true},
+	}
+	res, err := newSyncer(t, db, f).RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TitleMatched != 0 || res.SkipAPIError != 1 {
+		t.Errorf("titleMatched %d apiErr %d, want 0/1", res.TitleMatched, res.SkipAPIError)
+	}
+	if facts := watchedFacts(t, db); len(facts) != 0 {
+		t.Errorf("ambiguous title produced facts: %+v", facts)
+	}
+}
+
+// TV titles carry no show year, so a unique title could still be a
+// different same-named show. Accept only when the earliest episode air year
+// is >= the catalog show's year; unknown years are rejected (§17.2).
+func TestOrphanShowYearGuard(t *testing.T) {
+	db := testDB(t)
+	seedMediaYear(t, db, 920, "tv", "Fresh Reboot", 2016)
+	seedMediaYear(t, db, 921, "tv", "Steady Show", 2019)
+	seedMediaYear(t, db, 922, "tv", "Yearless Show", 2019)
+	seedUser(t, db, 1, 11, false)
+	f := &fakeTautulli{
+		history: []map[string]any{
+			// Episodes aired 2002 — before the catalog show premiered: reject.
+			rowEpT(1001, 1002, 1000, "Fresh Reboot", "Season 1", 1, 2002, 1797000000, 11),
+			// Aired 2019/2021 — consistent: accept.
+			rowEpT(2001, 2002, 2000, "Steady Show", "Season 1", 1, 2019, 1797000100, 11),
+			rowEpT(2003, 2004, 2000, "Steady Show", "Season 2", 2, 2021, 1797000200, 11),
+			// No episode year at all: no evidence, reject.
+			rowEpT(3001, 3002, 3000, "Yearless Show", "Season 1", 1, "", 1797000300, 11),
+		},
+		errorKeys: map[int]bool{1000: true, 2000: true, 3000: true, 1002: true,
+			2002: true, 2004: true, 3002: true},
+	}
+	res, err := newSyncer(t, db, f).RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TitleMatched != 1 || res.TitleRejected != 2 {
+		t.Errorf("titleMatched %d rejected %d, want 1/2", res.TitleMatched, res.TitleRejected)
+	}
+	var mapped []int
+	rows, _ := db.Query(`SELECT plex_key FROM plex_key_map ORDER BY plex_key`)
+	for rows.Next() {
+		var k int
+		rows.Scan(&k)
+		mapped = append(mapped, k)
+	}
+	rows.Close()
+	if len(mapped) != 1 || mapped[0] != 2000 {
+		t.Errorf("plex_key_map keys = %v, want [2000]", mapped)
+	}
+}
+
+// Episodes with no show key (live TV in practice) were treated as movies.
+// They are now skipped and counted, never looked up or written (§17.1 C3).
+func TestEpisodeWithoutShowKeySkipped(t *testing.T) {
+	db := testDB(t)
+	seedUser(t, db, 1, 11, false)
+	live := rowEp(4001, 0, 0, 1797000000, 11)
+	live["parent_rating_key"], live["grandparent_rating_key"] = "", ""
+	f := &fakeTautulli{history: []map[string]any{live, live}}
+	res, err := newSyncer(t, db, f).RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SkipNoShowKey != 1 || res.DistinctKeys != 0 || res.FactsAttempted != 0 {
+		t.Errorf("noShowKey %d distinct %d attempted %d, want 1/0/0",
+			res.SkipNoShowKey, res.DistinctKeys, res.FactsAttempted)
+	}
+	if f.metaHits.Load() != 0 {
+		t.Errorf("live-TV key looked up %d times", f.metaHits.Load())
 	}
 }
