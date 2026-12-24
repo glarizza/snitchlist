@@ -37,6 +37,14 @@ func logging(a *App, next http.Handler) http.Handler {
 		if err != nil {
 			peer = r.RemoteAddr
 		}
+		// Self-probe exclusion (opt-in, ACCESS_LOG_EXCLUDE_PROBES): the
+		// container's own healthcheck dials loopback, which no external
+		// caller can originate from or spoof — skipping loopback-peer
+		// lines hides the prober without hiding any attacker. Access-log
+		// only: limiters and security events still see every request.
+		if a.AccessLogExcludeProbes && isLoopbackPeer(peer) {
+			return
+		}
 		args := []any{
 			"method", r.Method,
 			"path", r.URL.Path,
@@ -62,6 +70,14 @@ func logging(a *App, next http.Handler) http.Handler {
 			a.Log.Info("http", args...)
 		}
 	})
+}
+
+// isLoopbackPeer reports whether a host string is a loopback address:
+// structurally self-probe traffic (the container's own healthcheck dials
+// loopback from inside its network namespace; remote callers cannot).
+func isLoopbackPeer(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // requestID is a short random correlation id (8 hex chars).

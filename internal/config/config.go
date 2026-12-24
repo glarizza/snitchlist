@@ -43,6 +43,12 @@ type Config struct {
 	// no peer is trusted: even with TrustProxyHeaders on, headers are
 	// ignored and the socket peer is the client IP (hardening design C2).
 	TrustedProxies []netip.Prefix
+	// AccessLogExcludeProbes skips access-log lines whose TCP peer is
+	// loopback — structurally self-probe traffic (the container's own
+	// healthcheck dials loopback; no external caller can originate from
+	// it). Opt-in; default off = every request logged. Access-log only:
+	// limiters and security events still see every request.
+	AccessLogExcludeProbes bool
 	MinDecoys         int
 	RoundOptions      int // options per round (answer + decoys); default 6
 	GuessesPerRound   int // attempts before the answer is revealed; default 2 (watch game)
@@ -172,7 +178,8 @@ func load(getenv func(string) string) (Config, error) {
 		key string
 		dst *bool
 	}{{"REQUIRE_ADMIN_APPROVAL", &c.RequireApproval},
-		{"TRUST_PROXY_HEADERS", &c.TrustProxyHeaders}} {
+		{"TRUST_PROXY_HEADERS", &c.TrustProxyHeaders},
+		{"ACCESS_LOG_EXCLUDE_PROBES", &c.AccessLogExcludeProbes}} {
 		if v := strings.TrimSpace(getenv(env.key)); v != "" {
 			b, err := strconv.ParseBool(v)
 			if err != nil {

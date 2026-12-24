@@ -106,7 +106,8 @@ The important ones:
 | `ROUND_QUESTIONS` | `5` | Questions per round before the recap (3..30) |
 | `REQUIRE_ADMIN_APPROVAL` | `0` | Park newly-synced users until an admin approves |
 | `TRUST_PROXY_HEADERS` | `0` | Trust `CF-Connecting-IP` for rate limits (Cloudflare tunnel) |
-| `TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs of peers allowed to supply proxy headers (`X-Forwarded-For` last entry, `CF-Connecting-IP`, `X-Forwarded-Proto`); unset = headers ignored, socket peer is the client |
+| `TRUSTED_PROXIES` | unset | Comma-separated IPs/CIDRs of peers allowed to supply proxy headers (`X-Forwarded-For` last entry, `CF-Connecting-IP`, `X-Forwarded-Proto`); unset = headers ignored, socket peer is the client. See [docs/trusted-proxies.md](docs/trusted-proxies.md) for deployment patterns |
+| `ACCESS_LOG_EXCLUDE_PROBES` | `0` | Skip access-log lines whose TCP peer is loopback (the container's own healthcheck probe); external traffic unaffected, limiters/security events unchanged |
 | `ADMIN_PLEX_USERNAMES` / `ADMIN_PLEX_IDS` | — | Bootstrap game admins; see Admin |
 | `SNITCHLIST_VERSION` | — | Image tag for `compose.release.yaml` (compose-only, not app config) |
 

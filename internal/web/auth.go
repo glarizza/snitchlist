@@ -74,6 +74,9 @@ type App struct {
 	// AccessLogger receives the per-request access log line (hardening
 	// design C5); nil falls back to Log so no request trail is lost.
 	AccessLogger *slog.Logger
+	// AccessLogExcludeProbes skips access-log lines for loopback-peer
+	// requests (the container's own healthcheck probe); opt-in.
+	AccessLogExcludeProbes bool
 	// AuthLimiter and GlobalLimiter are per-IP blunt-force protection
 	// (§18.6). Nil disables.
 	AuthLimiter   *IPLimiter

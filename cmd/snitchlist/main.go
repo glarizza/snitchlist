@@ -159,6 +159,7 @@ func run() error {
 	app.TrustProxyHeaders = cfg.TrustProxyHeaders
 	app.TrustedProxies = cfg.TrustedProxies
 	app.AccessLogger = accessLog
+	app.AccessLogExcludeProbes = cfg.AccessLogExcludeProbes
 	// Per-IP blunt-force protection (§18.6): login endpoints get a tight
 	// limit; everything else a generous global cap.
 	app.AuthLimiter = web.NewIPLimit(20, time.Minute)

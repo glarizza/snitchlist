@@ -70,3 +70,36 @@ func TestStaticHandlerNoListing(t *testing.T) {
 		}
 	}
 }
+// ACCESS_LOG_EXCLUDE_PROBES: loopback-peer lines (the container's own
+// healthcheck) are skipped only when the toggle is on; external peers are
+// always logged; with the toggle off, loopback logs too.
+func TestAccessLogExcludesLoopbackProbes(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	serve := func(a *App, remote string) string {
+		var buf strings.Builder
+		a.AccessLogger = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		a.Log = slog.New(slog.NewJSONHandler(&strings.Builder{}, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		logging(a, handler).ServeHTTP(httptest.NewRecorder(), func() *http.Request {
+			req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+			req.RemoteAddr = remote
+			return req
+		}())
+		return buf.String()
+	}
+	excludeOn := &App{AccessLogExcludeProbes: true}
+	if got := serve(excludeOn, "127.0.0.1:5555"); got != "" {
+		t.Errorf("exclude on + loopback peer: expected no access line, got %s", got)
+	}
+	if got := serve(excludeOn, "[::1]:5555"); got != "" {
+		t.Errorf("exclude on + v6 loopback peer: expected no access line, got %s", got)
+	}
+	if got := serve(excludeOn, "203.0.113.10:5555"); !strings.Contains(got, `"path":"/healthz"`) {
+		t.Errorf("exclude on + external peer: expected access line, got %q", got)
+	}
+	excludeOff := &App{AccessLogExcludeProbes: false}
+	if got := serve(excludeOff, "127.0.0.1:5555"); !strings.Contains(got, `"path":"/healthz"`) {
+		t.Errorf("exclude off + loopback peer: expected access line, got %q", got)
+	}
+}
