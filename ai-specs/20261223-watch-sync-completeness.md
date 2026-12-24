@@ -612,3 +612,54 @@ merging increments 2+3. Revisit after increment 3's live-copy validation.
 - 2026-12-23 — §17 written; spec scrubbed of real usernames and local
   screenshot paths (repo rule AGENTS.md §3). Earlier commits on this
   unpushed branch still contain them in history.
+- 2026-12-23 — **increment 1b** `c0d3ef3`: `FlexInt` for `year` /
+  `parent_media_index`, plus `originally_available_at`. The test proves the old
+  `int` field fails with the exact live error.
+- 2026-12-23 — **increment 2** `0308d2d`: title recovery wired into PHASE A
+  with the §17.2 guards (metadata-unavailable only, error path included, TV
+  year guard, no-show-key episodes skipped). `matchMediaByTitle` now also
+  returns the catalog year and refuses empty titles.
+- 2026-12-23 — **increment 3** `eb8945c`: season from history
+  (`parent_title` ⇄ `parent_media_index` must agree); no season lookups for
+  unresolved shows.
+- 2026-12-23 — **live-copy validation** (read-only snapshot of the db,
+  one sync against the copy, Tautulli GETs only; the running instance and its
+  volume untouched). Took ~5s.
+  ```
+  before: keysMapped 385/848  facts 835   media with watchers 380
+  after:  keysMapped 495/774  facts 1048  media with watchers 476
+          titleMatched 110  titleRejected 3  skipNoShowKey 74
+          skipNegCached 214  skipMediaUnknown 58  skipNoTMDB 7
+  ```
+  - **The reported titles are fixed:** The Running Man 0 → 2 watchers, Junk or
+    Jackpot? 0 → 1 (season 1, 6 episodes). Avicii/FNAF unchanged (already
+    correct, §17.1 C5).
+  - **0 existing facts lost**: every before-fact is present after.
+  - **In-scope fact coverage is 100%:** all 1,048 (active user, movie/season)
+    pairs whose key resolves were written. The 552 unwritten pairs all belong
+    to unresolved keys. `DistinctKeys` dropped 848 → 774 because live TV is
+    now counted separately.
+  - **Unresolved remainder (279 keys):** 214 metadata-dead keys with no unique
+    catalog title (uncataloged content), 58 media-unknown + 7 no-tmdb
+    (metadata answered; content not in the catalog), and the 3 guard
+    rejections. Two metadata-answered keys share a title with a different
+    catalog show and correctly stayed out (C4).
+  - **The 3 guard rejections:** one show whose episodes predate the catalog
+    premiere by a year (2023 vs 2024), one with no episode year, and one whose
+    catalog row has no year. Owner call whether to relax the guard for
+    "unknown year" (see §17.5).
+  - 12 of the 110 recovered keys are re-keys of media that already had a
+    mapped key, which confirms C2.
+
+### §17.5 Open items surfaced by validation
+- **Episode counts across re-keyed seasons take the MAX, not the union.**
+  When a show is re-keyed mid-season, the two keys produce two fact aggregates
+  for the same (user, media, season), and the upsert keeps
+  `MAX(episodes)`. Watcher counts are unaffected (they are DISTINCT users);
+  only the per-fact `episodes` number can be low. Pre-existing behavior, now
+  reachable more often. Fix candidate: aggregate per (user, media, season)
+  after resolution, not per season key. Deferred pending owner call.
+- **Guard rejections with unknown years** (2 of 3): accept on title alone, or
+  keep refusing? Current: refuse (never-guess).
+- Redeploy of the running instance needs owner go-ahead. After it, the first
+  sync applies the same changes the copy showed; no separate backfill.
