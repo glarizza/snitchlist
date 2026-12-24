@@ -678,3 +678,8 @@ merging increments 2+3. Revisit after increment 3's live-copy validation.
 - **Episode MAX-vs-union across re-keyed seasons:** acknowledged, stays deferred.
 - Analysis data (history dump, db copies) deleted from the scratchpad.
 - **Redeploy approved** for the local dev container to playtest.
+- 2026-12-23 — **redeployed** the local dev container at `3e1c82e` (owner
+  approved). First sync: `keysMapped 497/774 titleMatched 112 titleRejected 1
+  skipNoShowKey 74 facts 1051`, 0 WARN lines. Both unknown-year acceptances
+  logged at Info as designed. The reported titles read correctly on the
+  live volume (The Running Man 2, Junk or Jackpot? 1). Playtest pending.
