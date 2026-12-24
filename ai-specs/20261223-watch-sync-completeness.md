@@ -1,7 +1,8 @@
 # Watch-sync completeness — get to ~100% match, make sync reliable & durable
 
 - **Date:** 2026-12-23
-- **Status:** DIAGNOSIS COMPLETE. Fix NOT started. Awaiting owner approval + design-doc sign-off before implementation (repo rule: design doc before big changes; data/service changes need human go-ahead).
+- **Status:** IMPLEMENTING orphan recovery (§16 as revised by §17). Review corrections in §17 supersede parts of §15/§16; read §17 before acting on anything earlier.
+- **Origin:** found while playtesting the work in `20261221-watch-count-answer-mismatch.md` and `20261221-seen-uniqueness-and-watch-count.md`. Once the watch-count answer was coupled to its own title, wrong *counts* became visible.
 - **Branch:** `feat/custom-game` (from `main`). **Not pushed, no PR** (owner hold).
 - **Deployed:** container `snitchlist-app-1` runs `snitchlist 0.21.0 (commit 1221173, branch feat/custom-game)`. VERSION bumped to 0.21.0 this session (`1221173`).
 - **This bug is orthogonal to the custom-game / seen-uniqueness work.** It lives in `internal/watchsync` (the importer), not in the game-logic commits. Do not conflate the two.
@@ -31,10 +32,10 @@ Reading of the priority, in order:
 ## §1 — Symptoms (owner screenshots, 2026-12-23)
 
 Files:
-- `/Users/glarizza/Desktop/Screenshot 2026-12-23 at 2.58.29 PM.png` — Tautulli History, search "running": **glarizza** (2026-01-03, tvOS) and **k******* (2025-12-30, Opera) both watched **The Running Man (2025)**.
-- `/Users/glarizza/Desktop/Screenshot 2026-12-23 at 2.58.10 PM.png` — SnitchList **watch_count** ("How many watched?") for The Running Man answered **"It was 0."** Wrong (≥2 watchers exist).
-- `/Users/glarizza/Desktop/Screenshot 2026-12-23 at 2.55.54 PM.png` — SnitchList **matchup** Junk or Jackpot? vs The Sandlot, "Watch counts: 1 vs. 0", answer Junk or Jackpot, owner picked The Sandlot. Owner watched **both**; one side reads 0. Wrong.
-- `/Users/glarizza/Desktop/Screenshot 2026-12-23 at 2.56.12 PM.png` — SnitchList matchup Avicii - My Last Show, "Watch counts: 1 vs. 0" (owner flagged a related FNAF watch as also wrong; same 1-vs-0 shape).
+- owner screenshot (Screenshot 2026-12-23 at 2.58.29 PM.png) — Tautulli History, search "running": **player A, the owner** (2026-01-03, tvOS) and **player B** (2025-12-30, Opera) both watched **The Running Man (2025)**.
+- owner screenshot (Screenshot 2026-12-23 at 2.58.10 PM.png) — SnitchList **watch_count** ("How many watched?") for The Running Man answered **"It was 0."** Wrong (≥2 watchers exist).
+- owner screenshot (Screenshot 2026-12-23 at 2.55.54 PM.png) — SnitchList **matchup** Junk or Jackpot? vs The Sandlot, "Watch counts: 1 vs. 0", answer Junk or Jackpot, owner picked The Sandlot. Owner watched **both**; one side reads 0. Wrong.
+- owner screenshot (Screenshot 2026-12-23 at 2.56.12 PM.png) — SnitchList matchup Avicii - My Last Show, "Watch counts: 1 vs. 0" (owner flagged a related FNAF watch as also wrong; same 1-vs-0 shape). **→ §17.1 C5: the Avicii/FNAF data is correct; My Last Show was never played.**
 
 Common shape: **some titles report 0 (or too few) watchers even though watch history exists.** Titles/posters render correctly (from `media`); only the counts are wrong.
 
@@ -53,17 +54,17 @@ Common shape: **some titles report 0 (or too few) watchers even though watch his
 | 601 | 11528 | movie | The Sandlot | 1993 |
 
 ### §2.2 users
-- `1` glarizza (deleted=0, opted_out=0) — active.
-- `21` k***** (deleted=0, opted_out=0) — active.
+- `1` player A, the owner (deleted=0, opted_out=0) — active.
+- `21` player B (deleted=0, opted_out=0) — active.
 
-### §2.3 `user_watched` rows present for these titles (all glarizza, synced_at 2026-12-23T22:54:49Z)
+### §2.3 `user_watched` rows present for these titles (all player A, synced_at 2026-12-23T22:54:49Z)
 - 548 (Avicii - I'm Tim) watched=1 season=0
 - 601 (The Sandlot) watched=1 season=0
 - 642 (Five Nights at Freddy's) watched=1 season=0
 
 ### §2.4 `user_watched` rows MISSING (despite history existing)
-- **407 The Running Man: NO row for glarizza OR k*****.** → game computes 0.
-- **329 Junk or Jackpot?: NO row for glarizza.** → the 1-vs-0 matchup had the wrong side at 0.
+- **407 The Running Man: NO row for player A OR player B.** → game computes 0.
+- **329 Junk or Jackpot?: NO row for player A.** → the 1-vs-0 matchup had the wrong side at 0.
 - **547 Avicii - My Last Show: NO row.**
 
 ### §2.5 game-view watcher counts (the exact query the game uses)
@@ -112,7 +113,7 @@ INFO "watch sync complete" historyRows:7763 keysMapped:384 media:384 facts:834
 
 **Compound failure:** silent skip (negative cache / no-tmdb / not-found) + destructive prune ⇒ missing `user_watched` rows ⇒ watcher count 0 ⇒ wrong watch_count / matchup answers. Titles still render because `media` is intact.
 
-**Not the cause:** fetch paging is NOT truncated (7763 < 50k). Privacy filters are correct (glarizza/k***** active, not opted out). `plexToUser` mapping works (the 3 present rows are glarizza's).
+**Not the cause:** fetch paging is NOT truncated (7763 < 50k). Privacy filters are correct (players A/B active, not opted out). `plexToUser` mapping works (the 3 present rows are player A's).
 
 ---
 
@@ -324,6 +325,7 @@ probes were GETs / `mode=ro`; nothing was mutated.
   inconsistency we cannot page around. **Not a sync-code bug.**
 
 ### §15.2 The dominant real loss is ORPHANED content — and it is RECOVERABLE
+- **→ §17.1 C2: many of these were re-keyed (re-added under a new Plex key), not deleted.**
 - The 398 neg-cached keys are **orphaned**: their Plex items were deleted, so
   `get_metadata` consistently fails. Verified: Running-Man candidate key **43925**
   fails 3/3 (empty body) while a good key returns 6,965 bytes; these keys sit in
@@ -363,6 +365,8 @@ Deeper probing of the `get_history` pagination metadata resolved §15.1 precisel
   (partial AND complete plays), no archived libraries/users, 7043 episodes +
   723 movies, oldest 2023-02-08, newest = today. The filter is expensive
   (`filter_duration: 22m46s`), so it is not a trivial SQL WHERE.
+  **→ §17.1 C1: this is history *grouping* (`grouping=1`), not a filter, and
+  `filter_duration` is summed watch time, not query time.**
 - **The ~2,550 filtered-out rows cannot be inspected via get_history** — they are
   not returned. Their commonality is undetermined from the API alone; it would
   take Tautulli-side investigation (its db / settings / version) to characterize.
@@ -378,6 +382,7 @@ rows), the media catalog (728), and the mapped-key set (385), then matched each
 unmapped watch key's history-row title/year/type against the catalog (exact,
 no normalization).
 
+- **→ §17.1 C3: 74 further unmapped keys are live-TV episodes with no show key, which this tally left out.**
 - **MOVIE keys:** 134 unmapped → **50 recoverable** (exactly 1 media match),
   84 not in catalog, **0 ambiguous**. 75 watch events recovered.
 - **TV SHOW keys:** 255 unmapped → **65 recoverable**, 190 not in catalog,
@@ -439,6 +444,8 @@ Query `SELECT id FROM media WHERE TRIM(title)=TRIM(?) AND media_type=?` (plus
 `AND year=?` when `mediaType=="movie"` and `year!=0`). Return `(id,true)` iff
 exactly one row; else `(0,false)`.
 
+**→ D and E are revised by §17.2 (narrower fallback eligibility, the error path, a TV year guard, season cross-check).**
+
 **D. Wire into PHASE A (`RunOnce` key loop).** After `mapKey` returns
 `mediaID==0`, look up `keyMeta[key]`; call `matchMediaByTitle`. On success:
 set `resolved[key]=mediaID`, **`clearKeyFailure(key)`** (a resolvable key must
@@ -491,3 +498,117 @@ orphaned season still gets its number from `parent_title` ("Season N" → N;
   question, not sync code.
 - Analysis dumps lived in `/tmp/snitchdump/` (ephemeral, personal data);
   conclusions are captured here — they are NOT needed to implement.
+---
+
+## §17 — Review corrections + revised plan (2026-12-23, second-opinion pass)
+
+A second review of §1–§16 against the code and fresh read-only probes:
+Tautulli GETs, the db volume mounted read-only, and a full grouped history
+dump of 7,766 rows. It found one shipping bug in increment 1, several
+factual corrections, and two places where the §16 plan would write
+**wrong** facts. Owner direction on the findings (verbatim intent): fix the
+spec, make the proposed changes, and **defer** any of the proposed cuts
+(F2/F3/F5/F6, merging increments) until the work gives a better picture.
+
+### §17.0 Restated goal (owner, 2026-12-23)
+"100%" in §0 was relative to the volume of misses at the time. The target
+is **as close to complete as we can get. At minimum, no wrong information
+the owner knows is in the database should surface in play.** The
+unreachable remainder (content never in the catalog, live TV) is fine as
+long as it is measured and explained.
+
+### §17.1 Corrections
+
+- **C0 — increment 1 (`c582798`) breaks history decoding (SHIPPING BUG,
+  never deployed).** `HistoryRow.Year` was a plain `int`, but **1,974 of 7,766**
+  live rows send `"year": ""` (1,971 episodes, 3 movies). `encoding/json`
+  rejects a string for an `int` field, so *every* `get_history` page would
+  fail and the whole watch sync would error. Tests passed only because the
+  fixtures used numeric years. Fix: parse year with the same tolerance as
+  `FlexKey`, and pin it with an `"year": ""` fixture. Lesson: fixtures must
+  mirror the live shapes (`""` for absent numbers), not idealized ones.
+- **C1 — §15.5: the 2,550-row gap is history grouping, not a filter.**
+  `get_history&grouping=0` → `recordsFiltered 10319 = recordsTotal 10318`.
+  The default `grouping=1` gives 7,766. Tautulli folds resumed or partial
+  sessions of the same play into one row, so **no watches are missing**. Also,
+  `filter_duration` ("26 mins") is the summed watch time of the returned
+  rows, not query time. §6.1/F5 is fully closed: grouped rows are the right
+  input, since the facts are distinct (user, movie/season) pairs.
+- **C2 — §15.2: "orphaned" mostly means re-keyed, not deleted.** 35 show
+  titles appear under more than one `grandparent_rating_key` (one show has
+  three), which is Plex re-adding content under new keys. The fix is
+  unchanged, and the re-keying gives a validation set: for the **8**
+  title-recoverable shows that also have a live mapped key, the title match
+  and the live key agree **8/8**.
+- **C3 — §15.6 omitted live TV.** 74 unmapped keys are live-TV episodes
+  (`live=1`) with **no** show or season key. The current code treats an
+  episode with `grandparent_rating_key=""` as a **movie** (fact key =
+  episode rating key), which is a latent wrong-type path. None of the 74 map
+  today. The 463 unmapped keys split as 134 movie + 255 show + 74 live-TV.
+- **C4 — §16.1 D would write wrong facts.** "After `mapKey` returns 0,
+  title-match" also fires when metadata **succeeded** but resolved to a
+  TMDB id absent from the catalog. Two live keys show the danger: a 2002
+  show and a 1987 show each share a title with a *different* catalog show
+  (a 2016 reboot and a 2026 show). Plex metadata gives the right TMDB id;
+  a title match would attach those watches to the other show. **Title
+  fallback is only valid when metadata is unavailable.**
+- **C5 — §1/§15.6: the Avicii and FNAF data is correct.** Tautulli shows
+  the owner watched *Avicii – I'm Tim (2024)* (key mapped, fact present,
+  count 1) and *Avicii: True Stories (2017)* (not in the catalog). *Avicii –
+  My Last Show* has **no** plays, so its 0 is correct. *Five Nights at
+  Freddy's* is mapped with a fact present. The look-alike titles made the
+  matchup read as wrong. No fix needed.
+- **C6 — §16's header date reads 2026-12-24; the approval was 2026-12-23.**
+
+### §17.2 Revised plan (supersedes §16.1 D–F where they differ)
+
+**Increment 1b (fix C0):** `tautulli.FlexInt` for `year`, also used for
+`parent_media_index`. Add `ParentMediaIndex` and `OriginallyAvailableAt`
+to `HistoryRow`. The test decodes `""`, a number, and a numeric string.
+
+**Increment 2 (key recovery):**
+- **Eligibility (C4):** title fallback runs only when `mapKey` returned
+  `neg_cached` or `api_error`, meaning metadata is unavailable. Never after
+  `no_tmdb` or `media_unknown`: there metadata answered, and its answer wins.
+- **Error path:** `RunOnce` currently `continue`s on a `mapKey` error before
+  any fallback. That is the first sync after a key's 24h failure entry
+  expires, which is exactly when an orphan is retried. The fallback must run
+  there too.
+- **TV year guard:** TV titles carry no show year, so a unique title can
+  still be a different same-named show outside the catalog. Accept a TV
+  match only when the earliest episode air year for that key (`year`, else
+  `originally_available_at`) is **≥** the catalog show's `year`. If either
+  year is unknown, **reject**: no evidence, no guess. Live evaluation: of 65
+  TV matches, 61 pass, 1 fails (a 2023 episode vs a 2024 premiere, to
+  review), 1 has no year.
+- **Movies:** exact trim-only title + year when the row has a year (3 rows
+  don't; title alone, still exactly-one).
+- **Episodes with no show key (C3):** never aggregated or written. They are
+  counted as `SkipNoShowKey` (distinct keys) and excluded from
+  `DistinctKeys`. This is live TV in practice; zero of them map today.
+- **On success:** upsert `plex_key_map`, `clearKeyFailure`, `TitleMatched++`.
+  A unique title rejected by the guard → `TitleRejected++`.
+
+**Increment 3 (seasons + accounting):**
+- Season fallback when `mapSeason` yields 0: `parseSeasonTitle(parent_title)`,
+  cross-checked against `parent_media_index` (`Season N` ↔ N, `Specials` ↔ 0).
+  On disagreement, skip. Live: they agree on all 6,931 non-live episode rows.
+- Skip `mapSeason` for seasons whose show did not resolve. That saves daily
+  failing lookups for ~190 uncataloged shows.
+- Log `titleMatched`, `titleRejected`, `skipNoShowKey` on "watch sync complete".
+
+**Validation before redeploy:** run the new build against a **copy** of
+the live db, with the Tautulli/Seerr GETs read-only and writes landing only in
+the copy. Compare facts before and after for the §2 titles and the overall
+coverage. Expected: about 113 more mapped keys. The residual is ~274 keys for
+content never in the catalog, plus 74 live-TV keys.
+
+### §17.3 Deferred (not cut) pending what the work shows
+F2 (non-destructive prune), F3 (negative-cache rework), F6 (explicit
+backfill: the first sync after redeploy rewrites all facts anyway), and
+merging increments 2+3. Revisit after increment 3's live-copy validation.
+
+### §17.4 Implementation log
+- 2026-12-23 — §17 written; spec scrubbed of real usernames and local
+  screenshot paths (repo rule AGENTS.md §3). Earlier commits on this
+  unpushed branch still contain them in history.
