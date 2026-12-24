@@ -96,6 +96,7 @@ The important ones:
 | `DATA_DIR` | deployment choice | Where the SQLite database lives (the container uses `/data`) |
 | `TZ` | — | Timezone for timestamps |
 | `LOG_LEVEL` | `info` | Log verbosity |
+| `LOG_DIR` | unset | Append-only durable log copy on a mounted volume, identical lines to stdout; unset = stdout only |
 | `SYNC_INTERVAL` | `15m` | Seerr + watch sync cadence |
 | `DATA_START_DATE` | all history | Optional sync cutoff, `YYYY-MM-DD` |
 | `OPTED_OUT_CAN_PLAY` | `0` | Let opted-out users play while their facts stay hidden |
