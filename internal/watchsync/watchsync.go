@@ -751,6 +751,39 @@ func (s *Syncer) mapKey(ctx context.Context, key int) (int, keySkip, error) {
 	return mediaID, keySkipNone, nil
 }
 
+// matchMediaByTitle resolves a watch row's title to a media id when EXACTLY
+// ONE media row matches, using trim-only normalization (no case-folding, no
+// fuzzy — the never-guess rule, spec §16). Year narrows movie matches. Returns
+// (0, false) for zero or ambiguous matches so the caller skips rather than
+// guesses. This is the orphan-recovery bridge: Tautulli history rows carry the
+// title/year/type even when the Plex item is gone and get_metadata 400s.
+func (s *Syncer) matchMediaByTitle(ctx context.Context, title string, year int,
+	mediaType string) (int, bool) {
+	q := `SELECT id FROM media WHERE TRIM(title) = TRIM(?) AND media_type = ?`
+	args := []any{title, mediaType}
+	if mediaType == "movie" && year != 0 {
+		q += ` AND year = ?`
+		args = append(args, year)
+	}
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return 0, false
+	}
+	defer rows.Close()
+	var id int
+	n := 0
+	for rows.Next() {
+		n++
+		if err := rows.Scan(&id); err != nil {
+			return 0, false
+		}
+	}
+	if n != 1 {
+		return 0, false
+	}
+	return id, true
+}
+
 func (s *Syncer) recordError(err error) {
 	s.logger().Error("watch sync failed", "error", err)
 	_ = store.SetSetting(s.DB, settingError, err.Error())

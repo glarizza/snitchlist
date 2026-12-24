@@ -84,6 +84,13 @@ type HistoryRow struct {
 	MediaType            string  `json:"media_type"`             // movie | episode | tv ...
 	Date                 int64   `json:"date"`                   // epoch seconds
 	UserID               int64   `json:"user_id"`                // Plex user id
+	// Denormalized-at-play-time titles/year. Tautulli keeps these on the history
+	// row even after the Plex item is deleted, so orphan-recovery can still
+	// identify what was watched (spec 20261223-watch-sync-completeness §16).
+	Title            string `json:"title"`
+	Year             int    `json:"year"`
+	GrandparentTitle string `json:"grandparent_title"` // episodes: the show title
+	ParentTitle      string `json:"parent_title"`      // episodes: the season title
 }
 
 type historyPage struct {

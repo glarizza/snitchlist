@@ -447,3 +447,35 @@ func TestWatchSyncAccountsEveryLossPath(t *testing.T) {
 			res.FactsAttempted, res.FactsWritten)
 	}
 }
+
+// matchMediaByTitle is the orphan-recovery bridge (spec §16): it resolves a
+// watch row's title to a media id ONLY on an exactly-one match (never guess).
+func TestMatchMediaByTitle(t *testing.T) {
+	db := testDB(t)
+	seedMedia(t, db, 550, "movie", "Unique Movie")
+	seedMedia(t, db, 551, "movie", "Dup Title")
+	seedMedia(t, db, 552, "movie", "Dup Title") // ambiguous on purpose
+	seedMedia(t, db, 553, "movie", "  Spaced Title  ")
+	seedMedia(t, db, 554, "tv", "Unique Show")
+	s := &Syncer{DB: db}
+	ctx := context.Background()
+
+	if id, ok := s.matchMediaByTitle(ctx, "Unique Movie", 2020, "movie"); !ok || id == 0 {
+		t.Errorf("unique movie match = (%d,%v), want a real id", id, ok)
+	}
+	if _, ok := s.matchMediaByTitle(ctx, "No Such Title", 2020, "movie"); ok {
+		t.Error("zero match must be false")
+	}
+	if _, ok := s.matchMediaByTitle(ctx, "Dup Title", 2020, "movie"); ok {
+		t.Error("ambiguous match (2 rows) must be false — never guess")
+	}
+	if _, ok := s.matchMediaByTitle(ctx, "Spaced Title", 2020, "movie"); !ok {
+		t.Error("trim normalization failed for padded title")
+	}
+	if _, ok := s.matchMediaByTitle(ctx, "Unique Show", 0, "tv"); !ok {
+		t.Error("unique tv match failed")
+	}
+	if _, ok := s.matchMediaByTitle(ctx, "Unique Movie", 1999, "movie"); ok {
+		t.Error("movie match with wrong year must be false (year narrows movies)")
+	}
+}
