@@ -43,7 +43,7 @@ func logging(a *App, next http.Handler) http.Handler {
 			"query", truncate(r.URL.RawQuery, maxQueryLogged),
 			"status", rec.status,
 			"dur_ms", time.Since(start).Milliseconds(),
-			"ip", clientIP(r, a.TrustProxyHeaders),
+			"ip", a.clientIP(r),
 			"ip_peer", peer,
 			"ua", truncate(r.UserAgent(), 200),
 			"req_id", id,
@@ -51,7 +51,16 @@ func logging(a *App, next http.Handler) http.Handler {
 		if trace.UserID != 0 {
 			args = append(args, "user", trace.UserID)
 		}
-		a.Log.Info("http", args...)
+		// Access lines live in their own file once the sink is active
+		// (hardening design C5): scanner volume must not bury application
+		// events, and the docker-logs window stays event-only. Without a
+		// sink the request line falls back to the app log so no request
+		// trail is ever silently lost.
+		if a.AccessLogger != nil {
+			a.AccessLogger.Info("http", args...)
+		} else {
+			a.Log.Info("http", args...)
+		}
 	})
 }
 

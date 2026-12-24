@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -37,6 +38,11 @@ type Config struct {
 	// X-Forwarded-For (deploy behind the Cloudflare tunnel; leave off when
 	// directly exposed).
 	TrustProxyHeaders bool
+	// TrustedProxies restricts WHICH TCP peers may supply proxy headers
+	// (CF-Connecting-IP / X-Forwarded-For / X-Forwarded-Proto). Empty means
+	// no peer is trusted: even with TrustProxyHeaders on, headers are
+	// ignored and the socket peer is the client IP (hardening design C2).
+	TrustedProxies []netip.Prefix
 	MinDecoys         int
 	RoundOptions      int // options per round (answer + decoys); default 6
 	GuessesPerRound   int // attempts before the answer is revealed; default 2 (watch game)
@@ -44,6 +50,38 @@ type Config struct {
 	// Watch data (optional; design doc §18.2).
 	TautulliURL string
 	TautulliKey string
+}
+
+// parseTrustedProxies splits a comma-separated list of IPs or CIDRs. Bare
+// addresses expand to host routes (/32 for v4, /128 for v6).
+func parseTrustedProxies(v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		var p netip.Prefix
+		if strings.Contains(part, "/") {
+			var err error
+			p, err = netip.ParsePrefix(part)
+			if err != nil {
+				return nil, fmt.Errorf("TRUSTED_PROXIES %q is not a valid IP or CIDR: %w", part, err)
+			}
+		} else {
+			addr, err := netip.ParseAddr(part)
+			if err != nil {
+				return nil, fmt.Errorf("TRUSTED_PROXIES %q is not a valid IP or CIDR: %w", part, err)
+			}
+			bits := 32
+			if addr.Is6() {
+				bits = 128
+			}
+			p = netip.PrefixFrom(addr, bits)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // Load reads configuration from the process environment and validates it.
@@ -142,6 +180,15 @@ func load(getenv func(string) string) (Config, error) {
 			} else {
 				*env.dst = b
 			}
+		}
+	}
+
+	if v := strings.TrimSpace(getenv("TRUSTED_PROXIES")); v != "" {
+		prefixes, err := parseTrustedProxies(v)
+		if err != nil {
+			errs = append(errs, err.Error())
+		} else {
+			c.TrustedProxies = prefixes
 		}
 	}
 
