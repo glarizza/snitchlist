@@ -291,3 +291,19 @@ docker logs snitchlist-app-1 2>&1 | grep -iE 'watch|sync' | grep -viE '"level":"
   green. Next: run the instrumented sync against the live instance (needs a redeploy,
   owner go-ahead) to capture the match-percent baseline and settle §6.1 (does
   Tautulli report recordsTotal 10,314 or 7,763?).
+- **2026-12-23 — baseline captured** after redeploy (image rebuilt at `ef8112b`, owner
+  approved). Live "watch sync complete": `historyRows:7763 recordsTotal:10314
+  distinctKeys:847 keysMapped:384 keysUnmapped:463 skipNegCached:398 skipNoTMDB:7
+  skipMediaUnknown:58 skipAPIError:0 media:384 factsAttempted:1673 facts:834`. Findings:
+  - **§6.1 ANSWERED — there IS a real fetch gap.** Tautulli reports `recordsTotal`
+    **10,314** but the sync paged only **7,763** rows: **2,551 (24.7%) never fetched.**
+    Paging stops early (a short page or an offset cap), so a quarter of history is lost
+    before mapping even starts.
+  - **Key match rate 384/847 = 45%.** Of the 463 unmapped keys: **398 negatively cached**
+    (matches the old "~475 orphaned" note), **58 media-unknown** (tmdb resolved but no
+    media row), **7 no-tmdb**, **0 API errors**.
+  - **Fact coverage 834/1673 = 50%.** Half of active-user watch facts are dropped because
+    their key never resolved — the direct cause of the wrong watch counts the owner saw.
+  - Open: (1) why paging stops at 7,763; (2) whether the 398 neg-cached / 58 media-unknown
+    are genuinely orphaned (one-offs) or recoverable; (3) why the complained-about titles
+    (Running Man / Junk or Jackpot / Avicii-My-Last-Show — all present in `media`) don't map.
