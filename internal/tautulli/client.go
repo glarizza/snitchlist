@@ -58,24 +58,43 @@ func scrubError(err error, reqURL *url.URL) error {
 	return fmt.Errorf("%s %s: %w", http.MethodGet, redactSecrets(reqURL.String()), err)
 }
 
-// HistoryRow is one play event (fields we rely on).
+// parseFlex decodes a JSON number that Tautulli may send as a number, a
+// numeric string, "" or null (the last two mean absent → 0).
+func parseFlex(data []byte, typ string) (int, error) {
+	s := strings.Trim(string(data), `"`)
+	if s == "" || s == "null" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %q", typ, s)
+	}
+	return n, nil
+}
+
 // FlexKey is a Plex rating key that Tautulli may send as a number or as an
 // empty/numeric string ("" for movies' grandparent key).
 type FlexKey int
 
 func (k *FlexKey) UnmarshalJSON(data []byte) error {
-	s := strings.Trim(string(data), `"`)
-	if s == "" || s == "null" {
-		*k = 0
-		return nil
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return fmt.Errorf("FlexKey: %q", s)
-	}
+	n, err := parseFlex(data, "FlexKey")
 	*k = FlexKey(n)
-	return nil
+	return err
 }
+
+// FlexInt is a plain number with the same tolerance as FlexKey. Live
+// Tautulli sends "year": "" on about a quarter of history rows; a strict
+// int would fail the whole page (spec 20261223-watch-sync-completeness
+// §17.1 C0).
+type FlexInt int
+
+func (n *FlexInt) UnmarshalJSON(data []byte) error {
+	v, err := parseFlex(data, "FlexInt")
+	*n = FlexInt(v)
+	return err
+}
+
+// HistoryRow is one play event (fields we rely on).
 
 type HistoryRow struct {
 	RatingKey            FlexKey `json:"rating_key"`
@@ -87,10 +106,16 @@ type HistoryRow struct {
 	// Denormalized-at-play-time titles/year. Tautulli keeps these on the history
 	// row even after the Plex item is deleted, so orphan-recovery can still
 	// identify what was watched (spec 20261223-watch-sync-completeness §16).
-	Title            string `json:"title"`
-	Year             int    `json:"year"`
-	GrandparentTitle string `json:"grandparent_title"` // episodes: the show title
-	ParentTitle      string `json:"parent_title"`      // episodes: the season title
+	Title            string  `json:"title"`
+	Year             FlexInt `json:"year"`              // "" when unknown
+	GrandparentTitle string  `json:"grandparent_title"` // episodes: the show title
+	ParentTitle      string  `json:"parent_title"`      // episodes: the season title
+	// ParentMediaIndex is the season number for episodes (0 = specials, ""
+	// for movies). Cross-checks ParentTitle when season metadata is gone.
+	ParentMediaIndex FlexInt `json:"parent_media_index"`
+	// OriginallyAvailableAt is the air/release date ("YYYY-MM-DD"), the
+	// fallback when Year is "".
+	OriginallyAvailableAt string `json:"originally_available_at"`
 }
 
 type historyPage struct {
