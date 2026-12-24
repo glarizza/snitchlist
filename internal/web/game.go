@@ -118,6 +118,29 @@ func (a *App) handleRoundStart(w http.ResponseWriter, r *http.Request) {
 	a.handleRound(w, r)
 }
 
+// handleClassicRoundStart is the title screen's "Classic Game": start (or
+// resume) a CLASSIC match explicitly, superseding any open Custom match, then
+// deal. Posting to /round instead resumed whatever match was open, so an
+// unfinished Custom match came back under the Classic button (playtest
+// feedback 20261223).
+func (a *App) handleClassicRoundStart(w http.ResponseWriter, r *http.Request) {
+	sess, _ := sessionFrom(r.Context())
+	if f, err := a.loadFlags(sess); err == nil && a.blockedForOptOut(w, r, f) {
+		return
+	}
+	if !a.roundLimiter.allow(sess.UserID) {
+		a.Log.Warn("rate limited: classic start", "user", sess.UserID)
+		http.Error(w, "slow down a moment", http.StatusTooManyRequests)
+		return
+	}
+	if _, err := a.Game.StartRound(r.Context(), sess.UserID); err != nil {
+		a.Log.Error("start classic match", "error", err, "user", sess.UserID)
+		http.Error(w, "could not start a match", http.StatusInternalServerError)
+		return
+	}
+	a.handleRound(w, r)
+}
+
 // typeOption is one question-type selector in the Custom-Game setup card.
 type typeOption struct {
 	Slug  string

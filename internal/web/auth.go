@@ -131,6 +131,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /play", a.requireSession(a.handlePlay))
 	mux.HandleFunc("POST /round/start", a.requireSession(a.handleRoundStart))
 	mux.HandleFunc("POST /round/custom", a.requireSession(a.handleCustomRoundStart))
+	mux.HandleFunc("POST /round/classic", a.requireSession(a.handleClassicRoundStart))
 	mux.HandleFunc("GET /achievements", a.requireSession(a.handleAchievements))
 	mux.HandleFunc("POST /round", a.requireSession(a.handleRound))
 	mux.HandleFunc("GET /notice", a.requireSession(a.handleNotice))

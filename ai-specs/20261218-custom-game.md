@@ -335,3 +335,21 @@ Two dealing bugs surfaced in the first Custom playtest, fixed the same day
   pending re-show was global, so an unanswered question in a superseded match was
   resurfaced instead of dealing into the new match. The re-show now skips
   questions whose match has ended.
+
+### CG12 — The title screen's buttons each choose their mode (added 2026-12-23)
+Playtest feedback 20261223: starting **Classic** from the title screen showed
+the **Custom Game** chip. The Classic button posted to `/round`, the mid-match
+"next question" endpoint, which resumes whatever match is open (an unfinished
+Custom match) or, with none open, shows the last match's recap, whose "Play
+again" continues Custom per CG11. Only the Custom button chose its mode
+explicitly. This is the mirror image of the 2026-12-21 "Custom start resumed
+an open Classic match" bug.
+
+Intent: **a mode button on the title screen is an explicit choice.** Classic
+now posts to `POST /round/classic`, which calls `StartRound`. That resumes an
+open Classic match, ends any open Custom match, or starts a new Classic one,
+then deals. `/round` stays the in-match "Next →". CG11 is unchanged: the
+recap's "Play again" still continues the mode just played. Pinned by
+`TestClassicStartSupersedesOpenCustomMatch`,
+`TestClassicStartAfterFinishedCustomDealsClassic`, and
+`TestPlayPageClassicButtonStartsClassic` (`internal/web/custom_game_test.go`).

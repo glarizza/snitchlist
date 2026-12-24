@@ -135,3 +135,80 @@ func TestPlayPageShowsBothModes(t *testing.T) {
 		}
 	}
 }
+
+// The title screen's Classic button must start (or resume) a CLASSIC match.
+// It used to post to /round, the mid-match "next question" endpoint, which
+// resumes whatever match is open, so an unfinished Custom match came back
+// under the Classic button with the Custom chip (playtest feedback 20261223).
+func TestClassicStartSupersedesOpenCustomMatch(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	form := url.Values{"types": []string{"who_watched"}, "round_length": []string{"4"}}
+	if w := do(app, http.MethodPost, "/round/custom", token, form); w.Code != http.StatusOK {
+		t.Fatalf("POST /round/custom = %d", w.Code)
+	}
+	w := do(app, http.MethodPost, "/round/classic", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /round/classic = %d: %s", w.Code, w.Body.String())
+	}
+	var mode string
+	if err := db.QueryRow(`SELECT mode FROM rounds WHERE player_id = ? AND ended_at IS NULL
+		ORDER BY id DESC LIMIT 1`, playerID).Scan(&mode); err != nil {
+		t.Fatalf("no open match: %v", err)
+	}
+	if mode != "classic" {
+		t.Errorf("open match mode = %q, want classic", mode)
+	}
+	var openCustom int
+	_ = db.QueryRow(`SELECT count(*) FROM rounds WHERE player_id = ? AND mode = 'custom'
+		AND ended_at IS NULL`, playerID).Scan(&openCustom)
+	if openCustom != 0 {
+		t.Errorf("custom match still open after Classic start")
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "Classic Game") || strings.Contains(body, "Custom Game") {
+		t.Errorf("fragment should carry only the Classic chip:\n%s", body)
+	}
+}
+
+// After a finished Custom match (no open match), the Classic button starts a
+// Classic match and deals into it, rather than showing the Custom recap
+// whose "Play again" would continue Custom.
+func TestClassicStartAfterFinishedCustomDealsClassic(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	form := url.Values{"types": []string{"who_watched"}, "round_length": []string{"4"}}
+	if w := do(app, http.MethodPost, "/round/custom", token, form); w.Code != http.StatusOK {
+		t.Fatalf("POST /round/custom = %d", w.Code)
+	}
+	if _, err := db.Exec(`UPDATE rounds SET ended_at = '2026-12-23T00:00:00Z'
+		WHERE player_id = ?`, playerID); err != nil {
+		t.Fatal(err)
+	}
+	w := do(app, http.MethodPost, "/round/classic", token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /round/classic = %d", w.Code)
+	}
+	var mode string
+	if err := db.QueryRow(`SELECT mode FROM rounds WHERE player_id = ? AND ended_at IS NULL
+		ORDER BY id DESC LIMIT 1`, playerID).Scan(&mode); err != nil {
+		t.Fatalf("no open match after Classic start: %v", err)
+	}
+	if mode != "classic" {
+		t.Errorf("mode = %q, want classic", mode)
+	}
+	if !strings.Contains(w.Body.String(), "Classic Game") {
+		t.Errorf("want a Classic question, got:\n%s", w.Body.String())
+	}
+}
+
+// The title screen wires the Classic button to the explicit start endpoint.
+func TestPlayPageClassicButtonStartsClassic(t *testing.T) {
+	app, db, playerID, token := gameWorld(t)
+	if _, err := db.Exec(`UPDATE users SET notice_ack_at = '2026-12-11T00:00:00Z'
+		WHERE id = ?`, playerID); err != nil {
+		t.Fatal(err)
+	}
+	body := do(app, http.MethodGet, "/play", token, nil).Body.String()
+	if !strings.Contains(body, `hx-post="/round/classic"`) {
+		t.Errorf("Classic button does not post to /round/classic")
+	}
+}
