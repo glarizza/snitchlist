@@ -41,12 +41,36 @@ type Syncer struct {
 	PageSize     int
 }
 
-// Result reports what one watch sync did.
+// Result reports what one watch sync did. The accounting fields make the
+// sync's match rate measurable (spec 20261223-watch-sync-completeness §6.3):
+// RecordsTotal vs HistoryRows shows whether paging fetched everything
+// Tautulli reports; DistinctKeys/KeysMapped/KeysUnmapped give the key match
+// rate; the Skip* counters say WHY unmapped keys were skipped; FactsAttempted
+// vs FactsWritten gives fact coverage.
 type Result struct {
-	HistoryRows  int
-	KeysMapped   int
-	MediaUpdated int
-	FactsWritten int
+	HistoryRows    int
+	RecordsTotal   int // Tautulli's recordsTotal for get_history
+	DistinctKeys   int // distinct top-level rating keys in history
+	KeysMapped     int
+	KeysUnmapped   int // DistinctKeys - KeysMapped
+	MediaUpdated   int
+	FactsWritten   int
+	FactsAttempted int // (user, fact-key) pairs attempted for active users
+
+	// Why an unmapped key was skipped (one per unmapped key).
+	SkipNegCached    int // last metadata failure within keyFailureTTL
+	SkipNoTMDB       int // metadata carried no tmdb:// guid
+	SkipMediaUnknown int // tmdb id resolved but no matching media row
+	SkipAPIError     int // mapping hit an error (metadata call or DB)
+
+	// Orphan recovery (spec §16/§17.2). TitleMatched keys count as mapped
+	// and are not in any Skip* counter; TitleRejected keys had a unique
+	// title match that failed the year guard and stay under their Skip*.
+	TitleMatched  int
+	TitleRejected int
+	// SkipNoShowKey counts distinct episode keys with no show key (live TV
+	// in practice). They are excluded from DistinctKeys (§17.1 C3).
+	SkipNoShowKey int
 }
 
 func nullIfNegOne(n int) any {
@@ -142,6 +166,73 @@ func (s *Syncer) page() int {
 	return pageSize
 }
 
+// keyMeta is what a history row says about its top-level key, kept for
+// orphan recovery when Plex metadata is gone (spec §16/§17.2).
+type keyMeta struct {
+	title     string
+	year      int    // movies: release year; 0 = unknown
+	mediaType string // "movie" | "tv"
+	minEpYear int    // tv: earliest episode air year seen; 0 = unknown
+}
+
+// seasonMeta is what a history row says about its season, the fallback
+// when season metadata is gone (spec §17.2 increment 3).
+type seasonMeta struct {
+	title string // parent_title: "Season N" / "Specials"
+	index int    // parent_media_index: N, 0 for specials
+}
+
+// seasonFromHistory derives a season number from history alone. The title
+// must parse (same strict rule as metadata) AND agree with the index;
+// otherwise 0 (skip — a wrong season is a wrong fact).
+func seasonFromHistory(sm seasonMeta) int {
+	n, ok := parseSeasonTitle(sm.title)
+	switch {
+	case !ok:
+		return 0
+	case n == seasonSpecials && sm.index == 0:
+		return n
+	case n > 0 && n == sm.index:
+		return n
+	default:
+		return 0
+	}
+}
+
+// rowYear is the row's year, falling back to originally_available_at.
+func rowYear(r tautulli.HistoryRow) int {
+	if r.Year > 0 {
+		return int(r.Year)
+	}
+	if len(r.OriginallyAvailableAt) >= 4 {
+		if y, err := strconv.Atoi(r.OriginallyAvailableAt[:4]); err == nil {
+			return y
+		}
+	}
+	return 0
+}
+
+// noteKeyMeta records a row's title/year under its top-level key.
+func noteKeyMeta(meta map[int]*keyMeta, r tautulli.HistoryRow) {
+	switch {
+	case r.MediaType == "movie" && r.GrandparentRatingKey == 0:
+		k := int(r.RatingKey)
+		if meta[k] == nil {
+			meta[k] = &keyMeta{title: r.Title, year: int(r.Year), mediaType: "movie"}
+		}
+	case r.MediaType == "episode" && r.GrandparentRatingKey != 0:
+		k := int(r.GrandparentRatingKey)
+		m := meta[k]
+		if m == nil {
+			m = &keyMeta{title: r.GrandparentTitle, mediaType: "tv"}
+			meta[k] = m
+		}
+		if y := rowYear(r); y > 0 && (m.minEpYear == 0 || y < m.minEpYear) {
+			m.minEpYear = y
+		}
+	}
+}
+
 type agg struct {
 	views int
 	users map[int64]bool
@@ -180,6 +271,9 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 	//    and to the season (parent_rating_key) for facts.
 	perKey := map[int]*agg{}
 	perUser := map[int64]map[int]*factAgg{}
+	meta := map[int]*keyMeta{}
+	seasons := map[int]seasonMeta{}
+	noShowKey := map[int]bool{}
 	start := 0
 	for page := 0; page < maxHistoryPages; page++ {
 		rows, total, err := s.historyWithRetry(ctx, start)
@@ -187,8 +281,16 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			s.recordError(err)
 			return res, fmt.Errorf("history page %d: %w", page, err)
 		}
+		res.RecordsTotal = total
 		for _, r := range rows {
 			res.HistoryRows++
+			// An episode with no show key (live TV in practice) has no
+			// season or show to attribute; never treat it as a movie.
+			if r.MediaType == "episode" && r.GrandparentRatingKey == 0 {
+				noShowKey[int(r.RatingKey)] = true
+				continue
+			}
+			noteKeyMeta(meta, r)
 			key := int(r.RatingKey)
 			if r.GrandparentRatingKey != 0 {
 				key = int(r.GrandparentRatingKey)
@@ -219,6 +321,9 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			switch {
 			case r.GrandparentRatingKey != 0 && r.ParentRatingKey != 0:
 				fk, show = int(r.ParentRatingKey), int(r.GrandparentRatingKey)
+				if _, seen := seasons[fk]; !seen {
+					seasons[fk] = seasonMeta{title: r.ParentTitle, index: int(r.ParentMediaIndex)}
+				}
 			case r.GrandparentRatingKey == 0 && r.RatingKey != 0:
 				fk = int(r.RatingKey) // movie
 			default:
@@ -253,6 +358,9 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		}
 	}
 
+	res.DistinctKeys = len(perKey)
+	res.SkipNoShowKey = len(noShowKey)
+
 	// 2. PHASE A — resolve Plex keys → media rows (network-bound,
 	//    autocommit per cache write). This runs OUTSIDE the application
 	//    transaction on purpose: metadata lookups are slow (throttled),
@@ -262,10 +370,32 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 	mediaAgg := map[int]*agg{}
 	resolved := map[int]int{} // plex key → media id (0 = failed/unknown)
 	for key, a := range perKey {
-		mediaID, err := s.mapKey(ctx, key)
+		mediaID, skip, err := s.mapKey(ctx, key)
 		if err != nil {
 			s.logger().Warn("key mapping failed", "key", key, "error", err)
-			continue
+		}
+		// Orphan recovery: ONLY when metadata is unavailable. When metadata
+		// answered (no_tmdb / media_unknown) its answer wins — a title match
+		// there can be a different same-named title (spec §17.1 C4).
+		if mediaID == 0 && (skip == keySkipNegCached || skip == keySkipAPIError) {
+			id, outcome := s.recoverByTitle(ctx, key, meta[key])
+			switch outcome {
+			case titleMatched:
+				mediaID, skip = id, keySkipNone
+				res.TitleMatched++
+			case titleRejected:
+				res.TitleRejected++
+			}
+		}
+		switch skip {
+		case keySkipAPIError:
+			res.SkipAPIError++
+		case keySkipNegCached:
+			res.SkipNegCached++
+		case keySkipNoTMDB:
+			res.SkipNoTMDB++
+		case keySkipMediaUnknown:
+			res.SkipMediaUnknown++
 		}
 		resolved[key] = mediaID
 		if mediaID == 0 {
@@ -299,10 +429,18 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 			if _, done := seasonNums[fk]; done {
 				continue
 			}
+			if resolved[fa.show] == 0 {
+				continue // show unknown: no fact possible, skip the lookup
+			}
 			sec, err := s.mapSeason(ctx, fk)
 			if err != nil {
 				s.logger().Warn("season mapping failed", "key", fk, "error", err)
 				sec = 0
+			}
+			if sec == 0 {
+				// Season metadata gone (orphaned or re-keyed show): fall
+				// back to the history row's own season, cross-checked.
+				sec = seasonFromHistory(seasons[fk])
 			}
 			seasonNums[fk] = sec // 0 = failed/skip
 		}
@@ -402,12 +540,13 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		s.recordError(err)
 		return res, err
 	}
-	facts, err := s.writeFacts(ctx, tx, perUser, plexToUser, optedOut, resolved, seasonNums, ts)
+	facts, attempted, err := s.writeFacts(ctx, tx, perUser, plexToUser, optedOut, resolved, seasonNums, ts)
 	if err != nil {
 		s.recordError(err)
 		return res, err
 	}
 	res.FactsWritten = facts
+	res.FactsAttempted = attempted
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM user_watched WHERE synced_at <> ?`, ts); err != nil {
 		s.recordError(err)
@@ -419,11 +558,19 @@ func (s *Syncer) RunOnce(ctx context.Context) (Result, error) {
 		return res, err
 	}
 
+	res.KeysUnmapped = res.DistinctKeys - res.KeysMapped
 	_ = store.SetSetting(s.DB, settingLastOK, now.Format(time.RFC3339))
 	_ = store.SetSetting(s.DB, settingError, "")
 	s.logger().Info("watch sync complete",
-		"historyRows", res.HistoryRows, "keysMapped", res.KeysMapped, "media", res.MediaUpdated,
-		"facts", res.FactsWritten)
+		"historyRows", res.HistoryRows, "recordsTotal", res.RecordsTotal,
+		"distinctKeys", res.DistinctKeys, "keysMapped", res.KeysMapped,
+		"keysUnmapped", res.KeysUnmapped,
+		"skipNegCached", res.SkipNegCached, "skipNoTMDB", res.SkipNoTMDB,
+		"skipMediaUnknown", res.SkipMediaUnknown, "skipAPIError", res.SkipAPIError,
+		"titleMatched", res.TitleMatched, "titleRejected", res.TitleRejected,
+		"skipNoShowKey", res.SkipNoShowKey,
+		"media", res.MediaUpdated,
+		"factsAttempted", res.FactsAttempted, "facts", res.FactsWritten)
 	return res, nil
 }
 
@@ -456,16 +603,18 @@ func parseSeasonTitle(title string) (int, bool) {
 	return 0, false
 }
 
-// writeFacts upserts (user, season/movie) facts and returns how many were
-// written. PURE SQL — key/season resolution happens in phase A (the
-// resolved / seasonNums maps are passed in), so this runs inside the short
-// phase-B transaction without any network calls. Movies land at season 0
-// (the primary-key sentinel).
+// writeFacts upserts (user, season/movie) facts and reports how many were
+// written and how many (user, fact-key) pairs were attempted for active
+// users, so fact coverage (written/attempted) is measurable. PURE SQL —
+// key/season resolution happens in phase A (the resolved / seasonNums maps
+// are passed in), so this runs inside the short phase-B transaction without
+// any network calls. Movies land at season 0 (the primary-key sentinel).
 func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
 	perUser map[int64]map[int]*factAgg,
 	plexToUser map[int64]int, optedOut map[int]bool,
-	resolved map[int]int, seasonNums map[int]int, ts string) (int, error) {
+	resolved map[int]int, seasonNums map[int]int, ts string) (int, int, error) {
 	written := 0
+	attempted := 0
 	upsert := func(uid, mediaID, season int, episodes any, first, last time.Time) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO user_watched
@@ -490,6 +639,7 @@ func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
 			continue
 		}
 		for factKey, fa := range facts {
+			attempted++
 			var mediaID, season int
 			var episodes any
 			if fa.show == 0 {
@@ -512,12 +662,12 @@ func (s *Syncer) writeFacts(ctx context.Context, tx *sql.Tx,
 				episodes = len(fa.episodes)
 			}
 			if err := upsert(uid, mediaID, season, episodes, fa.first, fa.last); err != nil {
-				return written, fmt.Errorf("upsert user_watched: %w", err)
+				return written, attempted, fmt.Errorf("upsert user_watched: %w", err)
 			}
 			written++
 		}
 	}
-	return written, nil
+	return written, attempted, nil
 }
 
 // mapSeason resolves a season rating key to its season number, caching the
@@ -610,14 +760,42 @@ func (s *Syncer) clearKeyFailure(ctx context.Context, key int) {
 	_, _ = s.DB.ExecContext(ctx, `DELETE FROM key_failures WHERE plex_key = ?`, key)
 }
 
+// keySkip explains why mapKey returned media id 0. Exactly one reason is
+// reported per unmapped key so the sync can account for every loss path
+// (spec 20261223-watch-sync-completeness §6.3 / F1).
+type keySkip int
+
+const (
+	keySkipNone         keySkip = iota // key resolved to a media id
+	keySkipNegCached                   // skipped: last failure within keyFailureTTL
+	keySkipNoTMDB                      // skipped: metadata had no tmdb:// guid
+	keySkipMediaUnknown                // skipped: tmdb id has no matching media row
+	keySkipAPIError                    // failed: metadata lookup or DB error
+)
+
+func (k keySkip) String() string {
+	switch k {
+	case keySkipNegCached:
+		return "neg_cached"
+	case keySkipNoTMDB:
+		return "no_tmdb"
+	case keySkipMediaUnknown:
+		return "media_unknown"
+	case keySkipAPIError:
+		return "api_error"
+	default:
+		return "mapped"
+	}
+}
+
 // mapKey resolves a Plex rating key to a media id, using plex_key_map as a
 // cache and Tautulli metadata GUIDs as the bridge. Returns 0 when the key
-// maps to no known media (it is not cached, so a later Seerr sync that adds
-// the media can pick it up). Runs on the pool (autocommit) — never inside
-// the phase-B transaction.
-func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
+// maps to no known media, along with the reason (it is not cached, so a
+// later Seerr sync that adds the media can pick it up). Runs on the pool
+// (autocommit) — never inside the phase-B transaction.
+func (s *Syncer) mapKey(ctx context.Context, key int) (int, keySkip, error) {
 	if s.keyRecentlyFailed(ctx, key) {
-		return 0, nil
+		return 0, keySkipNegCached, nil
 	}
 	var mediaID int
 	var mediaType string
@@ -625,21 +803,21 @@ func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
 		`SELECT media_id, media_type FROM plex_key_map WHERE plex_key = ?`, key).
 		Scan(&mediaID, &mediaType)
 	if err == nil {
-		return mediaID, nil
+		return mediaID, keySkipNone, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 
 	guids, err := s.Client.MetadataGUIDs(ctx, key)
 	if err != nil {
 		s.recordKeyFailure(ctx, key)
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 	s.clearKeyFailure(ctx, key)
 	tmdbID := tautulli.TMDBID(guids)
 	if tmdbID == 0 {
-		return 0, nil
+		return 0, keySkipNoTMDB, nil
 	}
 	// Decide type by what exists in our media table. Episode rollups
 	// (grandparent keys) are TV; direct plays are movies. When both exist
@@ -649,7 +827,7 @@ func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
 		`SELECT EXISTS(SELECT 1 FROM media WHERE tmdb_id=? AND media_type='movie'),
 		        EXISTS(SELECT 1 FROM media WHERE tmdb_id=? AND media_type='tv')`,
 		tmdbID, tmdbID).Scan(&movieExists, &tvExists); err != nil {
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 	switch {
 	case movieExists && !tvExists:
@@ -657,16 +835,16 @@ func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
 	case tvExists:
 		mediaType = "tv"
 	default:
-		return 0, nil // unknown media; don't cache
+		return 0, keySkipMediaUnknown, nil // unknown media; don't cache
 	}
 
 	err = s.DB.QueryRowContext(ctx,
 		`SELECT id FROM media WHERE tmdb_id = ? AND media_type = ?`, tmdbID, mediaType).Scan(&mediaID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
+			return 0, keySkipMediaUnknown, nil
 		}
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := s.DB.ExecContext(ctx,
@@ -675,15 +853,102 @@ func (s *Syncer) mapKey(ctx context.Context, key int) (int, error) {
 		 ON CONFLICT(plex_key) DO UPDATE SET media_id = excluded.media_id,
 		 (media_type) = excluded.media_type, synced_at = excluded.synced_at`,
 		key, mediaID, mediaType, now); err != nil {
-		return 0, err
+		return 0, keySkipAPIError, err
 	}
 	// Pace metadata lookups (~5/s).
 	select {
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return 0, keySkipAPIError, ctx.Err()
 	case <-time.After(s.throttle()):
 	}
-	return mediaID, nil
+	return mediaID, keySkipNone, nil
+}
+
+// matchMediaByTitle resolves a watch row's title to a media id when EXACTLY
+// ONE media row matches, using trim-only normalization (no case-folding, no
+// fuzzy — the never-guess rule, spec §16). Year narrows movie matches. Returns
+// (0, false) for zero or ambiguous matches so the caller skips rather than
+// guesses. This is the orphan-recovery bridge: Tautulli history rows carry the
+// title/year/type even when the Plex item is gone and get_metadata 400s.
+func (s *Syncer) matchMediaByTitle(ctx context.Context, title string, year int,
+	mediaType string) (id, catalogYear int, ok bool) {
+	if strings.TrimSpace(title) == "" {
+		return 0, 0, false
+	}
+	q := `SELECT id, COALESCE(year, 0) FROM media WHERE TRIM(title) = TRIM(?) AND media_type = ?`
+	args := []any{title, mediaType}
+	if mediaType == "movie" && year != 0 {
+		q += ` AND year = ?`
+		args = append(args, year)
+	}
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		n++
+		if err := rows.Scan(&id, &catalogYear); err != nil {
+			return 0, 0, false
+		}
+	}
+	if rows.Err() != nil || n != 1 {
+		return 0, 0, false
+	}
+	return id, catalogYear, true
+}
+
+type titleOutcome int
+
+const (
+	titleNoMatch  titleOutcome = iota // no unique catalog title (or no meta)
+	titleMatched                      // resolved and cached
+	titleRejected                     // unique title, but the year guard refused it
+)
+
+// recoverByTitle resolves an orphaned key (Plex metadata unavailable) from
+// its history rows' own title/year. Movies match title+year; TV matches
+// title, then must pass the year guard: when both years are known, the
+// earliest episode air year must be >= the catalog show's year. When either
+// is unknown, a unique title is accepted and logged at Info so it stays
+// visible (owner decision 20261223, spec §17.6). A match is cached in
+// plex_key_map and the key's failure entry cleared, so later syncs resolve
+// it from cache.
+func (s *Syncer) recoverByTitle(ctx context.Context, key int, m *keyMeta) (int, titleOutcome) {
+	if m == nil {
+		return 0, titleNoMatch
+	}
+	id, catYear, ok := s.matchMediaByTitle(ctx, m.title, m.year, m.mediaType)
+	if !ok {
+		return 0, titleNoMatch
+	}
+	if m.mediaType == "tv" {
+		switch {
+		case m.minEpYear != 0 && catYear != 0 && m.minEpYear < catYear:
+			s.logger().Debug("orphan title match rejected by year guard",
+				"key", key, "media_id", id, "episode_year", m.minEpYear, "catalog_year", catYear)
+			return 0, titleRejected
+		case m.minEpYear == 0 || catYear == 0:
+			// No year evidence either way: accepted on the unique title.
+			// Info, not Debug — this is the one match the guard can't check.
+			s.logger().Info("orphan title match accepted without year check",
+				"key", key, "media_id", id, "episode_year", m.minEpYear, "catalog_year", catYear)
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := s.DB.ExecContext(ctx,
+		`INSERT INTO plex_key_map (plex_key, media_id, media_type, synced_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(plex_key) DO UPDATE SET media_id = excluded.media_id,
+		 media_type = excluded.media_type, synced_at = excluded.synced_at`,
+		key, id, m.mediaType, now); err != nil {
+		// Still correct for this pass; the next sync re-matches.
+		s.logger().Warn("caching title match failed", "key", key, "error", err)
+	}
+	s.clearKeyFailure(ctx, key)
+	s.logger().Debug("orphan key recovered by title", "key", key, "media_id", id)
+	return id, titleMatched
 }
 
 func (s *Syncer) recordError(err error) {

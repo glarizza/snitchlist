@@ -294,3 +294,68 @@ func TestEvaluateAndCount(t *testing.T) {
 		t.Error("fresh player should have 0 badges")
 	}
 }
+
+// seedCustomRound inserts an ENDED custom-mode match (spec
+// 20261218-custom-game CG8): the mode tag is what keeps its questions out of
+// the achievement checks.
+func seedCustomRound(t *testing.T, db *sql.DB, id, player int) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO rounds (id, player_id, started_at, ended_at, mode)
+		VALUES (?, ?, '2026-12-12T00:00:00Z', '2026-12-12T01:00:00Z', 'custom')`, id, player); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAchievementsIgnoreCustomGameQuestions pins CG7: a player whose only play
+// is in Custom-Game rounds earns nothing, even when the activity would unlock
+// several badges if it counted (Rare Set, Perfect Round, Streak Legend, Speed
+// Reader). The same activity in a Classic round does unlock Rare Set.
+func TestAchievementsIgnoreCustomGameQuestions(t *testing.T) {
+	db := testDB(t)
+	seedUser(t, db, 1)
+	seedCustomRound(t, db, 1, 1)
+	for i := 0; i < 10; i++ {
+		seedQuestion(t, db, 200+i, 1, "who_requested", 1, nil, 1, 1, 0, 100,
+			"2026-12-12T00:00:0"+string(rune('0'+i))+"Z", "2026-12-12T00:00:30Z")
+	}
+	if n := Count(context.Background(), db, 1); n != 0 {
+		t.Errorf("custom-only player has %d badges, want 0 (achievements are Classic-only)", n)
+	}
+	unlocked, _ := check(t, db, "rare_set", 1)
+	if unlocked {
+		t.Error("custom-game rare answers should not unlock Rare Set")
+	}
+
+	// The same answers in a Classic round DO unlock Rare Set.
+	db2 := testDB(t)
+	seedUser(t, db2, 1)
+	seedRound(t, db2, 1, 1)
+	for i := 0; i < 10; i++ {
+		seedQuestion(t, db2, 200+i, 1, "who_requested", 1, nil, 1, 1, 0, 100,
+			"2026-12-12T00:00:0"+string(rune('0'+i))+"Z", "2026-12-12T00:00:30Z")
+	}
+	unlocked2, _ := check(t, db2, "rare_set", 1)
+	if !unlocked2 {
+		t.Error("classic rare answers should unlock Rare Set")
+	}
+}
+
+// TestPuristIgnoresCustomRounds pins the specific farming hole CG7 closes:
+// matchup-only Custom rounds are hint-free by construction, so without the
+// Classic filter they would trivially earn Purist.
+func TestPuristIgnoresCustomRounds(t *testing.T) {
+	db := testDB(t)
+	seedUser(t, db, 1)
+	for m := 1; m <= 5; m++ {
+		seedCustomRound(t, db, m, 1)
+		seedQuestion(t, db, 100+m, 1, "head_to_head", m, nil, 1, 1, 0, 50,
+			"2026-12-12T00:00:00Z", "2026-12-12T00:00:30Z")
+	}
+	unlocked, progress := check(t, db, "purist", 1)
+	if unlocked {
+		t.Error("hint-free CUSTOM rounds should not unlock Purist")
+	}
+	if !strings.Contains(progress, "0") {
+		t.Errorf("progress = %q, want 0 hint-free classic rounds", progress)
+	}
+}

@@ -75,6 +75,19 @@ func mustQuestion(t *testing.T, g *Game, playerID int, wantType string) Question
 	}
 	for i := 0; i < 25; i++ { // structures rotate; allow retries to hit wantType
 		q, err := g.NewQuestion(ctx, playerID)
+		if errors.Is(err, ErrRoundComplete) {
+			// Round ended without dealing wantType — start a fresh round and
+			// keep trying. Dealing is least-used-first, so the new round's mix
+			// favors the type this player's history is still missing and
+			// converges quickly. A short round can legitimately finish without
+			// any given type (count-0 tie-breaks are random per deal), so tests
+			// must not bet on one round's mix. (Surfaced by the 20261221
+			// per-type seen re-key, which shifted the tie-break sequence.)
+			if _, err := g.StartRound(ctx, playerID); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("NewQuestion: %v", err)
 		}
@@ -1610,18 +1623,19 @@ func TestDedupAndConsecutiveGuard(t *testing.T) {
 	if _, err := g.StartRound(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	// Deal until the round runs dry gracefully. With head_to_head in the
-	// rotation a single deal can consume two titles (its two options), so
-	// the round may end after fewer questions than the configured length —
-	// what must never happen is a repeat of content inside one round.
+	// Design decision 20261221: repeat content rather than run dry, to keep the
+	// game moving. In a two-title world the round re-deals titles once the
+	// fresh ones are exhausted, instead of ending early. The old
+	// "no repeat within a round" rule is retired.
 	seen := map[int]bool{}
-	dry := false
+	repeats := 0
+	dealt := 0
 	for i := 0; i < 4; i++ {
 		q, err := g.NewQuestion(ctx, 1)
 		if err != nil {
-			dry = true
 			break
 		}
+		dealt++
 		// subjects and title-namespace options both count as presented
 		content := []int{}
 		if q.MediaID != 0 {
@@ -1636,7 +1650,7 @@ func TestDedupAndConsecutiveGuard(t *testing.T) {
 		}
 		for _, id := range content {
 			if seen[id] {
-				t.Fatalf("content %d presented twice in one round", id)
+				repeats++
 			}
 			seen[id] = true
 		}
@@ -1644,12 +1658,12 @@ func TestDedupAndConsecutiveGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !dry {
-		t.Fatal("round never ran dry in a two-title world")
+	if dealt == 0 {
+		t.Fatal("round dealt nothing in a two-title world")
 	}
-	// Cross-round variety is freshness's job (presented subjects order
-	// last); the next round may still deal after a recap break. What must
-	// never happen is a repeat inside one round — asserted above.
+	if repeats == 0 {
+		t.Error("two-title world never re-dealt content; expected repeats to keep the game moving")
+	}
 }
 
 // TestRecapIncludesRequestedType: the recap's type rows must list the
@@ -1870,6 +1884,13 @@ func TestCountBonusBucketWeights(t *testing.T) {
 			t.Fatalf("answer %d not among options %v", ansID, b.Options)
 		}
 		counts[countBucket(value)]++
+		// Isolate the bucket draw from within-round dedup: drop the dealt
+		// question so the next deal sees a fresh pool. This test measures the
+		// answer-bucket distribution, not repeat avoidance — seedCountWorld has
+		// only 8 titles, so 300 deals would otherwise exhaust the fresh pool.
+		if _, err := db.Exec(`DELETE FROM questions WHERE id = ?`, b.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Designed shape beats the catalog's natural one: 3+ (weight 30) must
 	// out-deal zero (weight 20) over 300 draws.
@@ -2089,8 +2110,28 @@ func TestWatchCountKeepsItsSubject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bq.MediaID != mid {
-		t.Errorf("count question subject = %d, want %d", bq.MediaID, mid)
+	// The subject must be a real titled media, and the answer must equal that
+	// title's watcher count — prompt and answer name the same title (playtest
+	// feedback 20261221). It is NOT necessarily the pickCountMedia mid: the
+	// answer bucket chooses which title gets counted.
+	if bq.MediaID == 0 {
+		t.Fatalf("count question has no subject: %+v", bq)
+	}
+	if len(bq.AnswerIDs) != 1 {
+		t.Fatalf("answer_ids = %v, want exactly one", bq.AnswerIDs)
+	}
+	answerVal := bq.AnswerIDs[0] - numericIDOffset
+	var actual int
+	if err := db.QueryRow(`
+		SELECT COUNT(DISTINCT uw.user_id)
+		FROM user_watched uw JOIN users u ON u.id = uw.user_id
+		WHERE uw.watched = 1 AND u.deleted = 0 AND u.opted_out = 0 AND uw.media_id = ?`,
+		bq.MediaID).Scan(&actual); err != nil {
+		t.Fatal(err)
+	}
+	if answerVal != actual {
+		t.Errorf("count question names media %d but answer %d != its %d watchers",
+			bq.MediaID, answerVal, actual)
 	}
 }
 

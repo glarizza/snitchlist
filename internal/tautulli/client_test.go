@@ -110,3 +110,49 @@ func TestRedactSecrets(t *testing.T) {
 		t.Errorf("redact should keep non-secret params: %s", got)
 	}
 }
+
+// Live Tautulli sends absent numbers as "" (1,974 of 7,766 history rows had
+// "year": "" when checked 2026-12-23). A strict int field fails the whole
+// page, so year and parent_media_index must decode "", numbers, and numeric
+// strings (spec 20261223-watch-sync-completeness §17.1 C0).
+func TestHistoryToleratesEmptyStringNumbers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"response": map[string]any{
+				"result": "success",
+				"data": map[string]any{
+					"recordsTotal": 3,
+					"data": []map[string]any{
+						{"rating_key": 1, "grandparent_rating_key": "", "media_type": "movie",
+							"title": "A Made-Up Movie", "year": 2025, "parent_media_index": "",
+							"originally_available_at": "2025-11-14"},
+						{"rating_key": 2, "parent_rating_key": 3, "grandparent_rating_key": 4,
+							"media_type": "episode", "title": "Pilot", "year": "",
+							"grandparent_title": "A Made-Up Show", "parent_title": "Season 2",
+							"parent_media_index": 2, "originally_available_at": "2019-03-01"},
+						{"rating_key": 5, "grandparent_rating_key": "", "media_type": "movie",
+							"year": "1999", "parent_media_index": nil},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+	rows, _, err := New(srv.URL, "k").History(context.Background(), 0, 10)
+	if err != nil {
+		t.Fatalf("history with empty-string numbers must decode: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(rows))
+	}
+	if rows[0].Year != 2025 || rows[0].ParentMediaIndex != 0 || rows[0].OriginallyAvailableAt != "2025-11-14" {
+		t.Errorf("movie row = %+v", rows[0])
+	}
+	if rows[1].Year != 0 || rows[1].ParentMediaIndex != 2 || rows[1].ParentTitle != "Season 2" ||
+		rows[1].GrandparentTitle != "A Made-Up Show" {
+		t.Errorf("episode row = %+v", rows[1])
+	}
+	if rows[2].Year != 1999 {
+		t.Errorf("numeric-string year = %d, want 1999", rows[2].Year)
+	}
+}

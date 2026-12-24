@@ -3,6 +3,7 @@ package game
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -18,19 +19,66 @@ var ErrRoundComplete = errors.New("match complete")
 
 // ---------------------------------------------------------------- lifecycle --
 
-// StartRound returns the player's open match, creating one if needed.
-// Idempotent: repeated calls return the same match id.
+// StartRound returns the player's open Classic match, creating one if needed.
+// Idempotent for Classic: an open Classic match is returned as-is. An open
+// match of the OTHER mode is superseded (ended) first, so a player always has
+// at most one active match — otherwise a stale open match of the wrong mode
+// would be resumed when a new game is explicitly started (bug: a Custom start
+// resumed an open Classic match and ignored the chosen config).
 func (g *Game) StartRound(ctx context.Context, playerID int) (int, error) {
-	var id int
-	err := g.DB.QueryRowContext(ctx, `
-		SELECT id FROM rounds
-		WHERE player_id = ? AND ended_at IS NULL
-		ORDER BY id DESC LIMIT 1`, playerID).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	return g.beginMatch(ctx, playerID, "classic", nil, 0)
+}
+
+// StartCustomRound starts (or returns) the player's open match as a CUSTOM
+// game (spec 20261218-custom-game, CG2/CG3/CG8): tagged mode='custom' and
+// carrying the chosen question types and per-match round length so the match
+// resumes with its own rules across sessions. Idempotent for Custom: an open
+// Custom match is returned as-is with its stored config. An open Classic match
+// is superseded (ended) rather than resumed.
+func (g *Game) StartCustomRound(ctx context.Context, playerID int, types []string, roundLength int) (int, error) {
+	typesJSON, err := json.Marshal(types)
+	if err != nil {
 		return 0, err
+	}
+	typesStr := string(typesJSON)
+	return g.beginMatch(ctx, playerID, "custom", &typesStr, roundLength)
+}
+
+// beginMatch resumes the player's open match when it is already in the
+// requested mode; otherwise it ends any open match of a different mode (keeping
+// exactly one active match) and creates a fresh match in the requested mode.
+// customTypes/roundLength are written only when creating a "custom" match.
+func (g *Game) beginMatch(ctx context.Context, playerID int, mode string, customTypes *string, roundLength int) (int, error) {
+	var id int
+	var openMode string
+	err := g.DB.QueryRowContext(ctx, `
+		SELECT id, COALESCE(mode, 'classic') FROM rounds
+		WHERE player_id = ? AND ended_at IS NULL
+		ORDER BY id DESC LIMIT 1`, playerID).Scan(&id, &openMode)
+	switch {
+	case err == nil:
+		if openMode == mode {
+			return id, nil
+		}
+		// A different-mode match is open: end it so one match stays active.
+		if _, uerr := g.DB.ExecContext(ctx,
+			`UPDATE rounds SET ended_at = ? WHERE id = ? AND ended_at IS NULL`,
+			g.now().Format(time.RFC3339Nano), id); uerr != nil {
+			return 0, uerr
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return 0, err
+	}
+	if mode == "custom" {
+		res, err := g.DB.ExecContext(ctx,
+			`INSERT INTO rounds (player_id, started_at, mode, custom_types, round_length)
+			 VALUES (?, ?, 'custom', ?, ?)`,
+			playerID, g.now().Format(time.RFC3339Nano), *customTypes, roundLength)
+		if err != nil {
+			return 0, err
+		}
+		id64, _ := res.LastInsertId()
+		return int(id64), nil
 	}
 	res, err := g.DB.ExecContext(ctx,
 		`INSERT INTO rounds (player_id, started_at) VALUES (?, ?)`,
@@ -40,6 +88,35 @@ func (g *Game) StartRound(ctx context.Context, playerID int) (int, error) {
 	}
 	id64, _ := res.LastInsertId()
 	return int(id64), nil
+}
+
+// StartAgainMatch starts the match that follows a finished one, continuing the
+// game type the player was last playing (owner requirement, 2026-12-21): a
+// finished Custom match is followed by another Custom match carrying the same
+// chosen types and round length; Classic — or no history at all — starts a
+// Classic match. This is the recap's "Play again" path.
+func (g *Game) StartAgainMatch(ctx context.Context, playerID int) (int, error) {
+	var mode string
+	var customTypes sql.NullString
+	var roundLength sql.NullInt64
+	err := g.DB.QueryRowContext(ctx, `
+		SELECT mode, custom_types, round_length FROM rounds
+		WHERE player_id = ? AND ended_at IS NOT NULL
+		ORDER BY id DESC LIMIT 1`, playerID).Scan(&mode, &customTypes, &roundLength)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if err == nil && mode == "custom" {
+		var types []string
+		if uerr := json.Unmarshal([]byte(customTypes.String), &types); uerr == nil && len(types) > 0 {
+			length := 5
+			if roundLength.Valid && roundLength.Int64 > 0 {
+				length = int(roundLength.Int64)
+			}
+			return g.StartCustomRound(ctx, playerID, types, length)
+		}
+	}
+	return g.StartRound(ctx, playerID)
 }
 
 // DealQuestion is the web layer's single entry point for "give me the next
@@ -134,6 +211,18 @@ func (g *Game) roundLen() int {
 	return g.RoundQuestions
 }
 
+// roundLenFor returns the target question count for a specific match: the
+// round's own round_length when set (Custom Game, CG3), else the global env
+// default (Classic).
+func (g *Game) roundLenFor(ctx context.Context, roundID int) int {
+	var n sql.NullInt64
+	_ = g.DB.QueryRowContext(ctx, `SELECT round_length FROM rounds WHERE id = ?`, roundID).Scan(&n)
+	if n.Valid && n.Int64 > 0 {
+		return int(n.Int64)
+	}
+	return g.roundLen()
+}
+
 // endRoundIfNeeded closes the match once its target number of main rounds
 // is finalized. Called after every finalizing guess.
 func (g *Game) endRoundIfNeeded(ctx context.Context, roundID int) error {
@@ -148,7 +237,7 @@ func (g *Game) endRoundIfNeeded(ctx context.Context, roundID int) error {
 	if err != nil {
 		return err
 	}
-	if done < g.roundLen() {
+	if done < g.roundLenFor(ctx, roundID) {
 		return nil
 	}
 	_, err = g.DB.ExecContext(ctx,
@@ -251,7 +340,7 @@ func (g *Game) RoundRecap(ctx context.Context, playerID int) (Recap, error) {
 	if err != nil {
 		return Recap{}, err
 	}
-	r := Recap{MatchID: roundID, Target: g.roundLen()}
+	r := Recap{MatchID: roundID, Target: g.roundLenFor(ctx, roundID)}
 
 	// Match ordinal: how many of the player's matches exist up to this one.
 	if err := g.DB.QueryRowContext(ctx, `
