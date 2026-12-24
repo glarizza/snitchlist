@@ -351,3 +351,23 @@ guess (repo discipline). This needs title/year/type captured during paging
 (currently discarded) and threaded to mapping. F2 (non-destructive prune) remains
 a worthwhile safety net. The 2,551 fetch-artifact rows and truly-unmatched titles
 are documented one-offs.
+
+### §15.5 CORRECTION — the "fetch gap" is recordsFiltered vs recordsTotal, not missing data
+Deeper probing of the `get_history` pagination metadata resolved §15.1 precisely:
+- The response carries **`recordsFiltered: 7766`** and **`recordsTotal: 10316`**.
+  `get_history` returns the *filtered* set; our sync already fetches **100% of it**.
+  The "~2,550 gap" was comparing against `recordsTotal` (the unfiltered count),
+  **not a real fetch shortfall. There is no fetch bug.**
+- Tautulli applies a **default filter** excluding ~2,550 rows (10316−7766).
+  Profile of the 7,766 that survive: `watched_status` ∈ {0, .25, .5, .75, 1}
+  (partial AND complete plays), no archived libraries/users, 7043 episodes +
+  723 movies, oldest 2023-02-08, newest = today. The filter is expensive
+  (`filter_duration: 22m46s`), so it is not a trivial SQL WHERE.
+- **The ~2,550 filtered-out rows cannot be inspected via get_history** — they are
+  not returned. Their commonality is undetermined from the API alone; it would
+  take Tautulli-side investigation (its db / settings / version) to characterize.
+  They are **not** the orphaned content of §15.2 (orphaned items like Running Man
+  *are* returned by get_history).
+- Implication: the fetch channel is **not** a loss source for our sync. The real
+  fixable loss remains §15.2 (orphaned content, recoverable via title match).
+  Whether the ~2,550 *should* be synced is a separate Tautulli-filter question.
