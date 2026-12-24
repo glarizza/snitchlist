@@ -307,3 +307,47 @@ docker logs snitchlist-app-1 2>&1 | grep -iE 'watch|sync' | grep -viE '"level":"
   - Open: (1) why paging stops at 7,763; (2) whether the 398 neg-cached / 58 media-unknown
     are genuinely orphaned (one-offs) or recoverable; (3) why the complained-about titles
     (Running Man / Junk or Jackpot / Avicii-My-Last-Show — all present in `media`) don't map.
+
+---
+
+## §15 — Live investigation findings (read-only probes vs Tautulli + db volume)
+
+After the F1 baseline, ran read-only probes to locate the real loss causes. All
+probes were GETs / `mode=ro`; nothing was mutated.
+
+### §15.1 The fetch "gap" is a Tautulli artifact, not our bug (§6.1 CLOSED)
+- `get_history` returns **7,763 rows max** (offset 7763+ → empty), spanning
+  2023-02-08 → 2026-12-23. `recordsTotal` claims **10,314** — 2,551 counted but
+  never returned at *any* offset.
+- Our sync already fetches **100% of retrievable history**; the paging loop
+  correctly stops when the data runs out. The 2,551 are a Tautulli count-vs-data
+  inconsistency we cannot page around. **Not a sync-code bug.**
+
+### §15.2 The dominant real loss is ORPHANED content — and it is RECOVERABLE
+- The 398 neg-cached keys are **orphaned**: their Plex items were deleted, so
+  `get_metadata` consistently fails. Verified: Running-Man candidate key **43925**
+  fails 3/3 (empty body) while a good key returns 6,965 bytes; these keys sit in
+  `key_failures` from prior syncs; matches the "~475 orphaned" note.
+- **The owner's specific titles are orphaned.** Running Man = rating key **43925**:
+  its history row reads `The Running Man | 2025 | movie`, but `get_metadata` is
+  dead for it and `plex_key_map` has **zero** rows for media 407. Junk or Jackpot
+  / Avicii-My-Last-Show are likewise absent from the resolving keys.
+- **KEY DISCOVERY: the history row itself carries `title` / `year` / `media_type`**
+  (denormalized at play time), plus a Plex-internal `guid` (not TMDB). An orphaned
+  watch is still identifiable — by title+year+type — even when metadata is gone.
+- Title matching is **unambiguous** for these: "The Running Man"→media 407,
+  "Junk or Jackpot?"→329, "Avicii - My Last Show"→547 — each a single media row.
+
+### §15.3 Smaller channels
+- **58 media-unknown:** TMDB resolved but no media row (watched-but-not-cataloged).
+- **7 no-tmdb:** metadata lacks a tmdb guid.
+
+### §15.4 Revised fix direction (PROPOSED — pending owner sign-off)
+The original F2/F6 (prune / negative-cache) are **not** the main lever. The
+high-value fix is **orphaned-content recovery**: when `mapKey` fails, fall back to
+matching the history row's `(title, year, media_type)` against `media`, requiring
+an **unambiguous** match (exactly one row) and skipping ambiguous/none — never
+guess (repo discipline). This needs title/year/type captured during paging
+(currently discarded) and threaded to mapping. F2 (non-destructive prune) remains
+a worthwhile safety net. The 2,551 fetch-artifact rows and truly-unmatched titles
+are documented one-offs.
