@@ -2,8 +2,11 @@ name: ci
 
 # Runs on every pull request and on main after merge. The `test` job is the
 # required status check for main (branch protection): a failing suite blocks
-# the merge. Mirrors local `make test` + `make vuln` exactly — CI is not a
-# second opinion, it is the same commands.
+# the merge. `test` always runs and reports the aggregate result, so a
+# README/docs-only change never waits on — or blocks on — the Go suite.
+# The real checks live in `go-checks`, which runs only when a Go-relevant
+# path changed (see `changes` below). Mirrors local `make test` + `make vuln`
+# exactly — CI is not a second opinion, it is the same commands.
 on:
   pull_request:
   push:
@@ -17,8 +20,71 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: test
+  # Decides whether `go-checks` runs. Self-contained (no third-party
+  # actions): diffs the event's changed files against an allowlist of paths
+  # that can affect the Go build/tests —
+  #   *.go, go.mod, go.sum        code + dependencies
+  #   Makefile                    the `test`/`vuln` targets CI runs
+  #   VERSION                      release stamp
+  #   migrations/*.sql            embedded (migrations/embed.go)
+  #   internal/web/templates/*    embedded (auth.go: templates/*.html)
+  #   internal/web/static/*       embedded (auth.go: static/*)
+  #   testdata/**                 test fixtures
+  #   Dockerfile*                 image build inputs
+  #   .github/workflows/*         workflow changes should be smoke-run
+  # Everything else (README, docs/, ai-specs/, screenshots, …) skips the
+  # Go suite. A push with no computable diff (new branch, force-push) falls
+  # back to the full tree — conservative: run the checks.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history: diffs need the base ref / before sha
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          files=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch -q origin "$BASE_REF"
+            files=$(git diff --name-only "origin/$BASE_REF...HEAD")
+          else
+            files=$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA" 2>/dev/null || true)
+            if [ -z "$files" ]; then
+              files=$(git ls-tree -r --name-only HEAD)
+            fi
+          fi
+          relevant=0
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              *.go|go.mod|go.sum|Makefile|VERSION|Dockerfile|Dockerfile.*)
+                relevant=1; break ;;
+              migrations/*|internal/web/templates/*|internal/web/static/*|testdata/*|.github/workflows/*)
+                relevant=1; break ;;
+            esac
+          done <<< "$files"
+          echo "go=$relevant" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Changed paths (first 30)"
+            echo '```'
+            echo "$files" | head -30
+            echo '```'
+            echo "Go-relevant: $relevant"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  go-checks:
+    name: go-checks
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -30,3 +96,28 @@ jobs:
         run: make test
       - name: vulnerability scan
         run: make vuln
+
+  # Required status check (branch-protection context "test"). Always runs;
+  # passes when go-checks succeeded or was skipped (no Go-relevant changes);
+  # fails when either upstream job failed or was cancelled. Keeping this job
+  # named `test` means branch protection needs no changes.
+  test:
+    name: test
+    needs: [changes, go-checks]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: gate on upstream results
+        if: >-
+          needs.changes.result == 'failure' || needs.changes.result == 'cancelled' ||
+          needs.go-checks.result == 'failure' || needs.go-checks.result == 'cancelled'
+        run: |
+          echo "::error::changes=${{ needs.changes.result }}, go-checks=${{ needs.go-checks.result }}"
+          exit 1
+      - name: summary
+        run: |
+          {
+            echo "### CI result"
+            echo "- Go-relevant changes: \`${{ needs.changes.outputs.go }}\`"
+            echo "- go-checks: **${{ needs.go-checks.result }}** (skipped = no Go-relevant paths changed)"
+          } >> "$GITHUB_STEP_SUMMARY"
