@@ -52,41 +52,64 @@ jobs:
           AFTER_SHA: ${{ github.event.after }}
         run: |
           set -euo pipefail
+          # Every decision this step makes is echoed to the run log: the
+          # 20261225 incident (a boolean-representation bug that silently
+          # skipped go-checks) left no trace to reason from. Grouped so the
+          # log stays readable.
+          echo "::group::changes: inputs"
+          echo "event=$EVENT_NAME base_ref=$BASE_REF before=${BEFORE_SHA:-none} after=${AFTER_SHA:-none}"
+          echo "::endgroup::"
           files=""
           if [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "::group::changes: diff = git diff --name-only origin/$BASE_REF...HEAD"
             git fetch -q origin "$BASE_REF"
             files=$(git diff --name-only "origin/$BASE_REF...HEAD")
+            echo "::endgroup::"
           else
+            echo "::group::changes: diff = git diff --name-only $BEFORE_SHA $AFTER_SHA"
             files=$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA" 2>/dev/null || true)
             if [ -z "$files" ]; then
+              echo "empty diff (new branch / force-push): falling back to the full tree"
               files=$(git ls-tree -r --name-only HEAD)
             fi
+            echo "::endgroup::"
           fi
-          # Boolean output, not an integer: incident 20261225 (found
-          # reviewing PR #16's checks) — this job emitted "1" while the
-          # go-checks gate compared to "true", so the Go suite silently
-          # skipped on every PR since the smartening, hidden behind the
-          # always-green `test` aggregator. The gate below is also
-          # fail-safe: it skips only on an explicit "false", so any future
-          # representation mismatch runs the checks instead of silently
-          # skipping them.
+          echo "changed files:"
+          echo "$files"
+          # Boolean output, not an integer: the incident's other half — this
+          # job once emitted "1" while the go-checks gate compared to
+          # "true". The gate is also fail-safe (skips only on an explicit
+          # "false"), so a representation mismatch runs the checks instead
+          # of silently skipping them.
           relevant=false
+          matched=""
+          echo "::group::changes: per-file verdicts"
           while IFS= read -r f; do
             [ -z "$f" ] && continue
+            pattern=""
             case "$f" in
               *.go|go.mod|go.sum|Makefile|VERSION|Dockerfile|Dockerfile.*)
-                relevant=true; break ;;
+                pattern="go code / deps / build inputs" ;;
               migrations/*|internal/web/templates/*|internal/web/static/*|testdata/*|.github/workflows/*)
-                relevant=true; break ;;
+                pattern="embedded assets / test fixtures / workflows" ;;
             esac
+            if [ -n "$pattern" ]; then
+              echo "  $f -> RELEVANT ($pattern)"
+              relevant=true
+              [ -z "$matched" ] && matched="$f"
+            else
+              echo "  $f -> skip"
+            fi
           done <<< "$files"
+          echo "::endgroup::"
+          echo "go-relevant=$relevant first-match=${matched:-none} total-files=$(echo "$files" | grep -c . || true)"
           echo "go=$relevant" >> "$GITHUB_OUTPUT"
           {
             echo "### Changed paths (first 30)"
             echo '```'
             echo "$files" | head -30
             echo '```'
-            echo "Go-relevant: $relevant"
+            echo "Go-relevant: $relevant (first match: ${matched:-none})"
           } >> "$GITHUB_STEP_SUMMARY"
 
   go-checks:
