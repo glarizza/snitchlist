@@ -70,6 +70,7 @@ func TestStaticHandlerNoListing(t *testing.T) {
 		}
 	}
 }
+
 // ACCESS_LOG_EXCLUDE_PROBES: loopback-peer lines (the container's own
 // healthcheck) are skipped only when the toggle is on; external peers are
 // always logged; with the toggle off, loopback logs too.
