@@ -49,10 +49,10 @@ type Config struct {
 	// it). Opt-in; default off = every request logged. Access-log only:
 	// limiters and security events still see every request.
 	AccessLogExcludeProbes bool
-	MinDecoys         int
-	RoundOptions      int // options per round (answer + decoys); default 6
-	GuessesPerRound   int // attempts before the answer is revealed; default 2 (watch game)
-	RoundQuestions    int // main questions per round; default 5 (round recap)
+	MinDecoys              int
+	RoundOptions           int // options per round (answer + decoys); default 6
+	GuessesPerRound        int // attempts before the answer is revealed; default 2 (watch game)
+	RoundQuestions         int // main questions per round; default 5 (round recap)
 	// Watch data (optional; design doc §18.2).
 	TautulliURL string
 	TautulliKey string

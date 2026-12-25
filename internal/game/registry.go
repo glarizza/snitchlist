@@ -33,8 +33,6 @@ var questionDefs = map[string]questionDef{
 	QWatchCount: {Kind: KindNumeric, Options: 4, BasePoints: 25},
 }
 
-func defOf(qt string) questionDef { return questionDefs[qt] }
-
 // WatchTypes is the rotation of the everyday grains.
 func WatchTypes() []string {
 	return []string{QWhoWatched, QWhichWatched, QWhoDidntWatch, QHeadToHead}

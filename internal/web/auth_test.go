@@ -372,7 +372,8 @@ func TestIPLimiter(t *testing.T) {
 		h(w, req)
 		return w.Code
 	}
-	if do("1.2.3.4") != 200 || do("1.2.3.4") != 200 || do("1.2.3.4") != 429 {
+	first, second, third := do("1.2.3.4"), do("1.2.3.4"), do("1.2.3.4")
+	if first != 200 || second != 200 || third != 429 {
 		t.Error("per-IP limit not enforced")
 	}
 	if do("5.6.7.8") != 200 {
