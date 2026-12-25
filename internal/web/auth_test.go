@@ -463,6 +463,54 @@ func TestRequestLogCarriesForensicFields(t *testing.T) {
 	if line["ua"] != "probe/1.0" || line["query"] != "probe=1" {
 		t.Errorf("ua/query = %v/%v", line["ua"], line["query"])
 	}
+	// Anonymous lines carry no identity fields (spec 20261225).
+	for _, field := range []string{"username", "session_id", "cf_country"} {
+		if _, ok := line[field]; ok {
+			t.Errorf("anonymous log line carries %q", field)
+		}
+	}
+}
+
+func TestRequestLogCarriesIdentityFields(t *testing.T) {
+	var buf bytes.Buffer
+	app, db := newLogApp(t, &stubPlex{}, &buf)
+	insertUser(t, db, 5, "Robin")
+	_, err := db.Exec(`INSERT INTO users (id, plex_username, display_name, synced_at)
+		VALUES (6, 'robin_plex', 'Robin Seerr', '2026-12-11T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := func(userID int, country string) map[string]any {
+		sess, err := app.Sessions.Create(context.Background(), userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		req.RemoteAddr = "203.0.113.9:4444"
+		req.AddCookie(&http.Cookie{Name: hostSessionCookie, Value: sess.Token})
+		if country != "" {
+			req.Header.Set("CF-IPCountry", country)
+		}
+		app.Routes().ServeHTTP(httptest.NewRecorder(), req)
+		lines := logLines(t, &buf)
+		return lines[len(lines)-1]
+	}
+	// Fallback path: no plex_username -> display_name.
+	fb := probe(5, "US")
+	if fb["username"] != "Robin" || fb["cf_country"] != "US" {
+		t.Errorf("fallback line username/cf_country = %v/%v", fb["username"], fb["cf_country"])
+	}
+	if sid, _ := fb["session_id"].(string); sid == "" {
+		t.Error("authenticated line missing session_id")
+	}
+	// Preference path: plex_username wins over display_name.
+	pf := probe(6, "")
+	if pf["username"] != "robin_plex" {
+		t.Errorf("username = %v, want plex_username", pf["username"])
+	}
+	if _, ok := pf["cf_country"]; ok {
+		t.Error("cf_country present without the header")
+	}
 }
 
 func TestClientIPProxyTrustRecordsBothAddresses(t *testing.T) {

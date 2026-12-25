@@ -35,6 +35,11 @@ func (a *App) withSession(next http.Handler) http.Handler {
 			r = r.WithContext(context.WithValue(r.Context(), ctxSession, sess))
 			if tr, ok := r.Context().Value(ctxTrace).(*requestTrace); ok {
 				tr.UserID = sess.UserID // forensic log: who made this request
+				// Which cookie (spec 20261225): 8 hex chars of the token
+				// hash — correlation, not a credential.
+				if len(sess.TokenHash) >= 8 {
+					tr.SessionID = sess.TokenHash[:8]
+				}
 			}
 			switch r.Method {
 			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
