@@ -2,6 +2,16 @@ services:
   app:
     build:
       context: . # final (runtime) stage
+      # Build stamps (spec ai-specs/20261212-snitchlist-versioning.md). A bare
+      # `docker compose build` passes nothing and the image reports the honest
+      # "source (un-stamped)" sentinel; `make dev` exports the working-tree
+      # values so the footer shows the real version/commit/branch.
+      args:
+        VERSION: ${VERSION:-dev}
+        GITCOMMIT: ${GITCOMMIT:-unknown}
+        GITBRANCH: ${GITBRANCH:-unknown}
+        BUILDDATE: ${BUILDDATE:-}
+        BUILD: ${BUILD:-dev}
     image: snitchlist:local
     env_file: .env
     environment:
