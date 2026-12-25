@@ -2,19 +2,22 @@
 
 [![ci](https://github.com/glarizza/snitchlist/actions/workflows/ci.yml/badge.svg)](https://github.com/glarizza/snitchlist/actions/workflows/ci.yml)
 
-A self-hosted party game that turns your media server watch and request history into quizzes:
-**Who watched what? And who requested it?**
+A self-hosted party game where you play the game of: **Who watched what? And who requested it?**
 
 SnitchList syncs with your Plex stack — [Tautulli](https://tautulli.com) for
-watch history and [Seerr](https://docs.seerr.dev/) for requests — then deals
-short rounds of quick questions. One concept — **questions** — in seven
-types; the rare three wait their turn on roughly a one-in-eight deal. Every
-round ends in a recap: round and all-time accuracy counts, your toughest
-question type, a "who are you most like?" peer comparison, and a house fact.
-Between rounds
-there's a leaderboard, a Hall of Achievements, and spoiler-free reveals.
+watch history and [Seerr](https://docs.seerr.dev/) for requests — and uses
+the data to come up with trivia style questions. There are seven different question types
 
-Your data never leaves your network. All integration is read-only.
+## Question types
+
+- **Watched** — "Who watched this Content (TV Show or Movie)?"
+- **Didn't Watch** — "Who has NOT watched this Content?"
+- **Which title?** — "Which of these titles has this person watched?"
+- **Matchup** — "Which of these two titles did fewer/more people watch?"
+- **Requested?** — "Who requested this Content?"
+- **Also requested?** — "What else has this person requested?"
+- **How many watched?** — "How many people watched this title?"
+
 
 ## A look around
 
@@ -23,23 +26,6 @@ Your data never leaves your network. All integration is read-only.
 | ![](docs/screenshots/landing.png) | ![](docs/screenshots/watched.png) | ![](docs/screenshots/reveal-correct.png) |
 | ![](docs/screenshots/which-title.png) | ![](docs/screenshots/which-title-reveal.png) | ![](docs/screenshots/wrong-guess.png) |
 | ![](docs/screenshots/matchup.png) | ![](docs/screenshots/matchup-details.png) | ![](docs/screenshots/matchup-reveal.png) |
-
-## Question types
-
-Seven questions, one concept: each card shows one question and its answer
-choices.
-
-- **Watched** — "Who watched this title?"
-- **Didn't Watch** — "Who has NOT watched this title?"
-- **Which title?** — "Which of these titles has this person watched?"
-- **Matchup** — "Which of these two titles did more people watch?" (sometimes
-  fewer; one guess, and a wrong first pick is the answer)
-- **Requested?** — "Who requested this content in Seerr?"
-- **Also requested?** — "What else has this person requested in Seerr?"
-- **How many watched?** — "How many people watched this title?" (four fixed
-  buckets: 0, 1, 2, 3+)
-
-The last three show up less often — about one deal in eight.
 
 ## How a round works
 
