@@ -93,9 +93,15 @@ ai-specs/              the intent record (see §2)
 ### Branches, PRs, and the playtest rhythm
 
 - Work in branches and open a PR for review. No direct commits to main.
-- Before pushing a branch to its PR, playtest locally: build, run, exercise
-  the feature. Local playtest is the acceptance gate — visual and feel
-  changes especially, since tests cannot see them.
+- **The local container is the playtest rig.** Workflow rule added
+  20261225, after a PR was opened before anyone had run the code. The
+  rhythm, in order: make the change on the local branch → rebuild the
+  local dev container from that branch (`docker compose up -d --build`
+  against the repo-root `compose.yaml`, which publishes localhost:8080
+  only) → the owner playtests and verifies against the local instance →
+  **only then** push the branch and open the PR. Tests are necessary but
+  not sufficient: visual and feel changes, and anything a human must
+  exercise by hand, are invisible to CI.
 - Push to the PR once local playtest has borne out the change. CI (required
   `test` check on main) then guards the merge.
 - **Merges are human-only.** The agent never merges a pull request — not to
