@@ -62,14 +62,22 @@ jobs:
               files=$(git ls-tree -r --name-only HEAD)
             fi
           fi
-          relevant=0
+          # Boolean output, not an integer: incident 20261225 (found
+          # reviewing PR #16's checks) — this job emitted "1" while the
+          # go-checks gate compared to "true", so the Go suite silently
+          # skipped on every PR since the smartening, hidden behind the
+          # always-green `test` aggregator. The gate below is also
+          # fail-safe: it skips only on an explicit "false", so any future
+          # representation mismatch runs the checks instead of silently
+          # skipping them.
+          relevant=false
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
               *.go|go.mod|go.sum|Makefile|VERSION|Dockerfile|Dockerfile.*)
-                relevant=1; break ;;
+                relevant=true; break ;;
               migrations/*|internal/web/templates/*|internal/web/static/*|testdata/*|.github/workflows/*)
-                relevant=1; break ;;
+                relevant=true; break ;;
             esac
           done <<< "$files"
           echo "go=$relevant" >> "$GITHUB_OUTPUT"
@@ -84,7 +92,7 @@ jobs:
   go-checks:
     name: go-checks
     needs: changes
-    if: needs.changes.outputs.go == 'true'
+    if: needs.changes.outputs.go != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
