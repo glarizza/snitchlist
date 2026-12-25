@@ -34,3 +34,23 @@ func TestFaviconEmojiServed(t *testing.T) {
 		t.Fatalf("GET /static/favicon.svg = %d, want 200", w2.Code)
 	}
 }
+
+// TestAppleTouchIconPNG pins the iOS home-screen icon: both paths iOS probes
+// answer 200 with a real PNG (magic bytes) — not the SVG stand-in, not 404.
+func TestAppleTouchIconPNG(t *testing.T) {
+	var buf bytes.Buffer
+	app, _ := newLogApp(t, &stubPlex{}, &buf)
+	for _, path := range []string{"/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"} {
+		w := httptest.NewRecorder()
+		app.Routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", path, w.Code)
+		}
+		if ct := w.Header().Get("Content-Type"); ct != "image/png" {
+			t.Errorf("%s content-type = %q, want image/png", path, ct)
+		}
+		if b := w.Body.Bytes(); len(b) < 8 || string(b[:4]) != "\x89PNG" {
+			t.Errorf("%s body is not a PNG", path)
+		}
+	}
+}

@@ -19,12 +19,13 @@ LDFLAGS     := -s -w \
                -X $(PKG_VERSION).BuildDate=$(BUILDDATE) \
                -X $(PKG_VERSION).Build=$(BUILDMODE)
 
-.PHONY: test lint vuln build docker-test docker-build run clean version-patch version-minor version-major help
+.PHONY: test lint vuln build docker-test docker-build dev run clean version-patch version-minor version-major help
 
 help: ## list targets
 	@echo "Targets:"
 	@echo "  make build          Stamped local build (bin/$(BINARY): VERSION+commit+branch+date, mode dev)"
 	@echo "  make docker-build   Stamped image, tagged $(BINARY):local AND $(BINARY):v$(VERSION) (the immutable artifact)"
+	@echo "  make dev            Build + start the local dev container, stamped from the working tree"
 	@echo "  make test           go vet + race tests"
 	@echo "  make vuln           govulncheck"
 	@echo "  make version-patch  Bump VERSION patch (0.1.0 -> 0.1.1)"
@@ -65,6 +66,12 @@ docker-build: ## stamped runtime image; tags :local AND :v$(VERSION) (immutable 
 
 run: ## run locally against .env (needs SEERR_URL + SEERR_API_KEY)
 	set -a; . ./.env; set +a; go run $(PKG)
+
+dev: ## build + start the local dev container, stamped from the working tree
+	@VERSION=$(VERSION) GITCOMMIT=$(GITCOMMIT) GITBRANCH=$(GITBRANCH) \
+	BUILDDATE=$(BUILDDATE) BUILD=$(BUILDMODE) \
+	docker compose up -d --build app
+	@echo "dev container up on :8080 — stamped $(VERSION) $(GITCOMMIT) $(GITBRANCH)"
 
 clean:
 	rm -rf bin/ data/

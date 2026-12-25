@@ -26,20 +26,31 @@ forensic-logging spec, `20261214-forensic-logging-and-auth-hardening.md`).
   and no extra browser request. `Cache-Control: public, max-age=86400`.
 - `/static/favicon.svg` comes for free from the embedded static allowlist.
 
-## Known gap
+## iOS home-screen icon (the "known gap", now closed)
 
-`apple-touch-icon*.png` still 404s: iOS home-screen icons need a real PNG,
-and serving SVG bytes at a `.png` path would be a wrong-type lie that iOS
-rejects anyway. If it ever matters, vendor a Twemoji PNG or supply an image;
-until then those 404s stay (iOS add-to-home-screen only).
+Owner follow-up 2026-12-25: "let's get an ACTUAL PNG file that iOS Home
+screen icons can use so it isn't an avenue for a 404 error."
+
+- `internal/web/static/apple-touch-icon.png`: 180x180 opaque PNG, served at
+  `/apple-touch-icon.png` and `/apple-touch-icon-precomposed.png` (the two
+  paths iOS probes), `image/png`, day-long cache.
+- Provenance: rendered from this repo's own `favicon.svg` by WebKit via
+  `qlmanage -t -s 180` — i.e. the same system emoji glyph (Apple Color
+  Emoji) the game screens draw, no third-party emoji art and therefore no
+  license burden. Documented dead ends: ImageMagick cannot read Apple Color
+  Emoji (monochrome tofu), headless Chrome renders the glyph blank (no emoji
+  font in its headless font config), Twemoji/OpenMoji CDN paths 404'd.
+- The tile is opaque (QuickLook composites it); iOS applies its own rounded
+  mask on top, which is the standard arrangement.
 
 ## Files to touch
 
-- `internal/web/static/favicon.svg` — the asset.
-- `internal/web/static.go` — `handleFavicon`.
-- `internal/web/auth.go` — the `GET /favicon.ico` route.
-- `internal/web/static_test.go` — pins 200 + content-type + glyph, and the
-  `/static/` path.
+- `internal/web/static/favicon.svg` — the SVG asset.
+- `internal/web/static/apple-touch-icon.png` — the iOS PNG (qlmanage render).
+- `internal/web/static.go` — `handleFavicon`, `handleAppleTouchIcon`.
+- `internal/web/auth.go` — the three routes.
+- `internal/web/static_test.go` — pins 200 + content-type + glyph, the
+  `/static/` path, and PNG magic bytes on both apple-touch-icon paths.
 
 ## Testing plan
 
