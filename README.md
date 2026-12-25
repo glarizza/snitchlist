@@ -79,8 +79,10 @@ docker compose up -d
 ```
 
 Either way the SQLite database lives in a named volume (`snitchlist-data`),
-never a bind mount. Check what's running at `http://host:8080/healthz`
-(includes the version) or in the page footer.
+never a bind mount. Check what's running at `http://host:8080/healthz` —
+logged-in sessions get the full build identity; unauthenticated callers get
+status only (hardening design 20261224 C1). The version also appears in the
+footer of signed-in pages, never on the unauthenticated login card.
 
 ## Configuration
 
