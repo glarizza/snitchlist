@@ -75,5 +75,7 @@ GeoIP database (dependency weight for little gain over `CF-IPCountry`).
 
 ## Rollout
 
-PR → owner merge → tag v0.23.0 → compose version bump + webhook deploy →
-dashboard follow-up commit in docker-compose-stacks.
+PR → owner merge → release via the `release-dispatch` workflow (repo rule:
+releases are pressed on demand through the workflow, never by pushing tags
+by hand) → compose version bump + webhook deploy → dashboard follow-up
+commit in docker-compose-stacks.
