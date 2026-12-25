@@ -359,48 +359,6 @@ func (g *Game) titlesRequestedBy(ctx context.Context, userID int) ([]int, error)
 	return out, rows.Err()
 }
 
-// unrequestedTitlesBy returns random titles the user has NOT requested,
-// fresh-first (the request analogue of unwatchedTitlesBy) for bonus decoys.
-func (g *Game) unrequestedTitlesBy(ctx context.Context, userID int, limit int,
-	presented map[int]bool) ([]int, error) {
-	rows, err := g.DB.QueryContext(ctx, `
-		SELECT m.id FROM media m
-		WHERE m.meta_synced_at IS NOT NULL
-		  AND m.id NOT IN (SELECT media_id FROM requests
-		                   WHERE requested_by = ? AND deleted = 0 AND status <> 3)
-		ORDER BY RANDOM() LIMIT ?`, userID, limit*3)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var fresh, seen []int
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		if presented[id] {
-			seen = append(seen, id)
-		} else {
-			fresh = append(fresh, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := fresh
-	for _, id := range seen {
-		if len(out) >= limit {
-			break
-		}
-		out = append(out, id)
-	}
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
-}
-
 // eligibleTitles returns media ids with at least one active watcher,
 // unseen-by-this-player first, random within each group.
 func (g *Game) eligibleTitles(ctx context.Context, playerID, roundID int, qt string) ([]int, error) {
@@ -664,7 +622,13 @@ func (g *Game) NewQuestion(ctx context.Context, playerID int) (Question, error) 
 	// probability, not a count (design policy 20261214). When watch
 	// material exists at all, Rare waits for the gate; when it does not,
 	// Rare fills the slot rather than the match stalling.
-	primary, secondary := order(watchAvailable), order(rareAvailable)
+	// order() shuffles via the deal RNG, so these pre-gate calls consume
+	// the stream (the gate's Intn below draws from the next position).
+	// The dealt values come from the branches below — the results are
+	// discarded deliberately; keeping the consumption preserves the
+	// established deal sequence.
+	_, _ = order(watchAvailable), order(rareAvailable)
+	var primary, secondary []string
 	if len(watchAvailable) == 0 || g.rand().Intn(requestedMainEvery) != 0 {
 		primary, secondary = order(watchAvailable), order(rareAvailable)
 	} else {
@@ -1998,14 +1962,6 @@ func (g *Game) buildWatchCountFor(ctx context.Context, playerID, roundID, mainMe
 		return Question{}, err
 	}
 	return q, nil
-}
-
-func (g *Game) roundOptionIDs(ctx context.Context, roundID int) []int {
-	var optsJSON string
-	_ = g.DB.QueryRowContext(ctx, `SELECT options FROM questions WHERE id = ?`, roundID).Scan(&optsJSON)
-	var ids []int
-	_ = json.Unmarshal([]byte(optsJSON), &ids)
-	return ids
 }
 
 // randomAnchor picks an active user with at least one title in the

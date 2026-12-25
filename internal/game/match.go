@@ -246,17 +246,6 @@ func (g *Game) endRoundIfNeeded(ctx context.Context, roundID int) error {
 	return err
 }
 
-// roundOfQuestion returns the round a question belongs to (0 when untagged).
-func (g *Game) roundOfQuestion(ctx context.Context, questionID int) int {
-	var m sql.NullInt64
-	_ = g.DB.QueryRowContext(ctx,
-		`SELECT round_id FROM questions WHERE id = ?`, questionID).Scan(&m)
-	if !m.Valid {
-		return 0
-	}
-	return int(m.Int64)
-}
-
 // endRoundForQuestion closes the player's round if the given question belonged
 // to one and its finalization hit the target.
 func (g *Game) endRoundForQuestion(ctx context.Context, questionID int) error {

@@ -459,7 +459,7 @@ func TestMatchesFollowPrivacy(t *testing.T) {
 	}
 
 	// DeleteMyData removes the user's matches too.
-	res, err = db.Exec(`INSERT INTO rounds (player_id, started_at) VALUES (2, '2026-12-11T00:00:00Z')`)
+	_, err = db.Exec(`INSERT INTO rounds (player_id, started_at) VALUES (2, '2026-12-11T00:00:00Z')`)
 	if err != nil {
 		t.Fatal(err)
 	}
