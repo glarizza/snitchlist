@@ -133,6 +133,7 @@ func NewApp(db *sql.DB, plex plexauth.Service, appURL string, log *slog.Logger) 
 func (a *App) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", Healthz(a.DB))
+	mux.HandleFunc("GET /favicon.ico", a.handleFavicon)
 	mux.HandleFunc("GET /", a.handleIndex)
 	mux.HandleFunc("GET /auth/plex/start", a.limitIP(a.AuthLimiter, a.handlePlexStart))
 	mux.HandleFunc("GET /auth/callback", a.limitIP(a.AuthLimiter, a.handlePlexCallback))
