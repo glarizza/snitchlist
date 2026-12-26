@@ -77,7 +77,7 @@ func run() error {
 	if err := logLevel.UnmarshalText([]byte(strings.ToLower(cfg.LogLevel))); err != nil {
 		return fmt.Errorf("LOG_LEVEL: %w", err)
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel})).With(version.LogStamp()...)
 	// Durable copy (spec 20261215): stdout keeps feeding docker and the
 	// operations console; an append-only file under LOG_DIR keeps history
 	// across deploys. Opt-in; failure degrades to stdout-only.
@@ -86,7 +86,7 @@ func run() error {
 			log.Warn("log file sink disabled; logging to stdout only", "error", err)
 		} else {
 			defer f.Close()
-			log = slog.New(slog.NewJSONHandler(io.MultiWriter(os.Stdout, f), &slog.HandlerOptions{Level: logLevel}))
+			log = slog.New(slog.NewJSONHandler(io.MultiWriter(os.Stdout, f), &slog.HandlerOptions{Level: logLevel})).With(version.LogStamp()...)
 			log.Info("log file sink active", "path", filepath.Join(cfg.LogDir, logfile.Name))
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/glarizza/snitchlist/internal/plexauth"
+	"github.com/glarizza/snitchlist/internal/version"
 )
 
 // stubPlex is a configurable plexauth.Service for tests.
@@ -510,6 +511,22 @@ func TestRequestLogCarriesIdentityFields(t *testing.T) {
 	}
 	if _, ok := pf["cf_country"]; ok {
 		t.Error("cf_country present without the header")
+	}
+}
+
+// TestRequestLogCarriesVersionStamp pins the build-identity fields on every
+// access line (spec 20261225-log-version-stamp.md): version and commit as
+// stamped by the build, so Loki can correlate errors with the binary.
+func TestRequestLogCarriesVersionStamp(t *testing.T) {
+	var buf bytes.Buffer
+	app, _ := newLogApp(t, &stubPlex{}, &buf)
+	app.Routes().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	line := logLines(t, &buf)[0]
+	if line["version"] != version.Version {
+		t.Errorf("version = %v, want %v", line["version"], version.Version)
+	}
+	if line["commit"] != version.GitCommit {
+		t.Errorf("commit = %v, want %v", line["commit"], version.GitCommit)
 	}
 }
 
