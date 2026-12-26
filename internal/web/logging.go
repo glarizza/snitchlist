@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/glarizza/snitchlist/internal/version"
 )
 
 // Forensic request logging (spec ai-specs/20261214-forensic-logging-and-
@@ -62,6 +64,10 @@ func logging(a *App, next http.Handler) http.Handler {
 			"ip_peer", peer,
 			"ua", truncate(r.UserAgent(), 200),
 			"req_id", id,
+			// Build identity on every line (spec 20261225-log-version-stamp.md):
+			// correlate errors with the binary that emitted them.
+			"version", version.Version,
+			"commit", version.GitCommit,
 		}
 		if trace.UserID != 0 {
 			args = append(args, "user", trace.UserID)

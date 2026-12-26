@@ -17,7 +17,10 @@
 // Design doc: ai-specs/20261212-snitchlist-versioning.md.
 package version
 
-import "fmt"
+import (
+	"fmt"
+	"log/slog"
+)
 
 // Stamp-able fields. Overwritten by -ldflags -X at build time.
 var (
@@ -27,6 +30,19 @@ var (
 	BuildDate = ""        // RFC3339 build time; "" when source-built
 	Build     = "source"  // "source" | "dev" (make/docker via make) | "release" (goreleaser/CI)
 )
+
+// LogStamp returns the build-identity attributes attached to every app-log
+// record so errors can be correlated with the binary that produced them
+// (spec 20261225-log-version-stamp.md). The access log stamps the same two
+// fields in the logging middleware instead; branch and mode stay out by
+// design (prod is always main/tag). Returned as []any so callers can spread
+// it straight into slog's variadic With/Info arguments.
+func LogStamp() []any {
+	return []any{
+		slog.String("version", Version),
+		slog.String("commit", GitCommit),
+	}
+}
 
 // Stamped reports whether this binary carries a real version stamp (its
 // semantic VERSION was not left at the default "dev"). A `make build` binary
